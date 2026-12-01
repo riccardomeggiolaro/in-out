@@ -2,6 +2,9 @@ from sqlalchemy import func, or_, and_, alias
 from sqlalchemy.orm import selectinload, defer
 from modules.md_database.md_database import SessionLocal, Weighing, InOut, Access, AccessStatus, TypeAccess, User, CardRegistry
 
+# Campi presenti sia su Access che su InOut: nella lista pesate si filtrano sempre su InOut
+IN_OUT_OWN_FIELDS = ("subject", "vector", "driver", "material", "typeSubject", "note", "document_reference")
+
 def get_list_in_out(
     filters=None,
     not_closed=False,
@@ -130,6 +133,18 @@ def get_list_in_out(
                 )
 
         if filters:
+            # Anagrafiche, note e rif. documento vanno cercati sulla pesata (in_out),
+            # non sull'accesso: l'accesso può derivare da una prenotazione con dati diversi.
+            remapped_filters = {}
+            for key, value in filters.items():
+                for field in IN_OUT_OWN_FIELDS:
+                    prefix = f"access.{field}"
+                    if key == prefix or key.startswith(prefix + "."):
+                        key = key[len("access."):]
+                        break
+                remapped_filters[key] = value
+            filters = remapped_filters
+
             for key, value in filters.items():
                 if key.startswith("weight1.date_"):
                     query = query.join(InOut.weight1)
