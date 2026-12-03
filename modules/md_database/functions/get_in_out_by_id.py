@@ -14,7 +14,8 @@ def get_in_out_by_id(id):
                         selectinload(Access.driver),
                         selectinload(Access.subject),
                         selectinload(Access.vector),
-                        selectinload(Access.material)
+                        selectinload(Access.material),
+                        selectinload(Access.card_registry)
                     ),
                     selectinload(InOut.subject),
                     selectinload(InOut.vector),
