@@ -17,8 +17,9 @@
 #   7. crea e avvia as400-transit.service (transit_watcher.py)
 #
 # Uso:
-#   sudo ./install-debian13.sh              # installa / aggiorna
-#   sudo ./install-debian13.sh --uninstall  # rimuove servizi e timer
+#   sudo ./install-debian13.sh                # installa / aggiorna
+#   sudo ./install-debian13.sh --reconfigure  # richiede le credenziali (e il token)
+#   sudo ./install-debian13.sh --uninstall    # rimuove servizi e timer
 # =============================================================================
 set -euo pipefail
 
@@ -41,6 +42,22 @@ info()  { echo -e "${GREEN}[OK]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 
+# Legge una variabile dal .env (toglie gli apici esterni); vuota se manca
+env_value() {
+    [ -f "$ENV_FILE" ] || return 0
+    { grep -E "^\s*(export\s+)?$1=" "$ENV_FILE" || true; } | tail -1 | cut -d= -f2- | sed -E "s/^['\"]//; s/['\"]\s*$//"
+}
+
+# Toglie dal .env le righe delle variabili indicate (le altre restano)
+env_remove() {
+    [ -f "$ENV_FILE" ] || return 0
+    local pattern
+    pattern="^\s*(export\s+)?($(IFS='|'; echo "$*"))="
+    { grep -vE "$pattern" "$ENV_FILE" || true; } > "$ENV_FILE.tmp"
+    cat "$ENV_FILE.tmp" > "$ENV_FILE"
+    rm -f "$ENV_FILE.tmp"
+}
+
 if [ "$(id -u)" -ne 0 ]; then
     error "Lancia lo script come root: sudo $0"
     exit 1
@@ -49,16 +66,22 @@ fi
 # -----------------------------------------------------------------------------
 # Disinstallazione
 # -----------------------------------------------------------------------------
-if [ "${1:-}" = "--uninstall" ]; then
-    systemctl disable --now "${SERVICE_NAME}.timer" 2>/dev/null || true
-    systemctl stop "${SERVICE_NAME}.service" 2>/dev/null || true
-    systemctl disable --now "${TRANSIT_NAME}.service" 2>/dev/null || true
-    rm -f "$SERVICE_FILE" "$TIMER_FILE" "$TRANSIT_FILE"
-    systemctl daemon-reload
-    info "Servizi ${SERVICE_NAME} (con timer) e ${TRANSIT_NAME} rimossi."
-    echo "    La cartella $APP_DIR (script, .venv, .env, file .db) non è stata toccata."
-    exit 0
-fi
+RECONFIGURE=0
+case "${1:-}" in
+    --uninstall)
+        systemctl disable --now "${SERVICE_NAME}.timer" 2>/dev/null || true
+        systemctl stop "${SERVICE_NAME}.service" 2>/dev/null || true
+        systemctl disable --now "${TRANSIT_NAME}.service" 2>/dev/null || true
+        rm -f "$SERVICE_FILE" "$TIMER_FILE" "$TRANSIT_FILE"
+        systemctl daemon-reload
+        info "Servizi ${SERVICE_NAME} (con timer) e ${TRANSIT_NAME} rimossi."
+        echo "    La cartella $APP_DIR (script, .venv, .env, file .db) non è stata toccata."
+        exit 0
+        ;;
+    --reconfigure) RECONFIGURE=1 ;;
+    "") ;;
+    *) error "Opzione sconosciuta: $1"; exit 1 ;;
+esac
 
 if [ ! -f "$SCRIPT" ]; then
     error "as400.py non trovato in $APP_DIR"
@@ -120,28 +143,48 @@ info "Venv pronto con pyodbc"
 # -----------------------------------------------------------------------------
 # 3. File .env con le credenziali
 # -----------------------------------------------------------------------------
-if [ ! -f "$ENV_FILE" ]; then
+if [ ! -f "$ENV_FILE" ] || [ "$RECONFIGURE" = "1" ]; then
+    CUR_SYSTEM="$(env_value AS400_SYSTEM)"
+    CUR_UID="$(env_value AS400_UID)"
+    CUR_PWD="$(env_value AS400_PWD)"
+    CUR_DB="$(env_value MAIN_DB_PATH)"; CUR_DB="${CUR_DB:-/var/opt/in-out/database.db}"
+    CUR_DRIVER="$(env_value AS400_DRIVER)"; CUR_DRIVER="${CUR_DRIVER:-IBM i Access ODBC Driver}"
+
     echo
-    echo "Configurazione connessione AS400 (salvata in $ENV_FILE):"
-    read -r -p "  Indirizzo AS400 (IP o nome host): " AS400_SYSTEM
-    read -r -p "  Utente AS400: " AS400_UID
-    read -r -s -p "  Password AS400: " AS400_PWD; echo
-    read -r -p "  Database in-out [/var/opt/in-out/database.db]: " MAIN_DB_PATH
-    MAIN_DB_PATH="${MAIN_DB_PATH:-/var/opt/in-out/database.db}"
+    echo "Configurazione connessione AS400 (salvata in $ENV_FILE, Invio = valore tra parentesi):"
+    read -r -p "  Indirizzo AS400 (IP o nome host)${CUR_SYSTEM:+ [$CUR_SYSTEM]}: " AS400_SYSTEM
+    AS400_SYSTEM="${AS400_SYSTEM:-$CUR_SYSTEM}"
+    read -r -p "  Utente AS400${CUR_UID:+ [$CUR_UID]}: " AS400_UID
+    AS400_UID="${AS400_UID:-$CUR_UID}"
+    if [ -n "$CUR_PWD" ]; then
+        read -r -s -p "  Password AS400 (Invio = mantieni quella attuale): " AS400_PWD; echo
+        AS400_PWD="${AS400_PWD:-$CUR_PWD}"
+    else
+        read -r -s -p "  Password AS400: " AS400_PWD; echo
+    fi
+    read -r -p "  Database in-out [$CUR_DB]: " MAIN_DB_PATH
+    MAIN_DB_PATH="${MAIN_DB_PATH:-$CUR_DB}"
     # Il .env è letto da as400.py, che toglie solo gli apici esterni:
     # apici singoli, oppure doppi se la password contiene un apice singolo.
     if [[ "$AS400_PWD" == *"'"* ]]; then Q='"'; else Q="'"; fi
     umask 077
-    cat > "$ENV_FILE" <<EOF
+    # Le altre variabili già presenti (token in-out, percorsi di test, ...) restano
+    env_remove AS400_SYSTEM AS400_UID AS400_PWD AS400_DRIVER MAIN_DB_PATH
+    OTHER_LINES="$(cat "$ENV_FILE" 2>/dev/null || true)"
+    {
+        cat <<EOF
 AS400_SYSTEM=$AS400_SYSTEM
 AS400_UID=$AS400_UID
 AS400_PWD=${Q}${AS400_PWD}${Q}
-AS400_DRIVER='IBM i Access ODBC Driver'
+AS400_DRIVER='$CUR_DRIVER'
 MAIN_DB_PATH=$MAIN_DB_PATH
 EOF
-    info "Creato $ENV_FILE"
+        if [ -n "$OTHER_LINES" ]; then printf '%s\n' "$OTHER_LINES"; fi
+    } > "$ENV_FILE"
+    unset AS400_PWD CUR_PWD
+    info "Salvato $ENV_FILE"
 else
-    info "Uso il file .env esistente: $ENV_FILE"
+    info "Uso il file .env esistente: $ENV_FILE (per cambiarlo: --reconfigure)"
 fi
 chown root:root "$ENV_FILE"
 chmod 600 "$ENV_FILE"
@@ -215,19 +258,25 @@ journalctl -u "${SERVICE_NAME}.service" -n 10 --no-pager || true
 # -----------------------------------------------------------------------------
 # 6. Token API di in-out per il watcher dei transiti
 # -----------------------------------------------------------------------------
-env_value() {
-    grep -E "^\s*(export\s+)?$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -E "s/^['\"]//; s/['\"]\s*$//"
-}
+NEW_TOKEN=0
+if [ -z "$(env_value IN_OUT_TOKEN)" ]; then
+    NEW_TOKEN=1
+elif [ "$RECONFIGURE" = "1" ] && [ -f "$TRANSIT_SCRIPT" ]; then
+    echo
+    read -r -p "Rifare il login a in-out per un nuovo token API? (s/n) " REPLY
+    [[ "$REPLY" =~ ^[Ss]$ ]] && NEW_TOKEN=1
+fi
 
 TRANSIT_ENABLED=1
 if [ ! -f "$TRANSIT_SCRIPT" ]; then
     warn "transit_watcher.py non trovato in $APP_DIR: servizio ${TRANSIT_NAME} non installato"
     TRANSIT_ENABLED=0
-elif [ -z "$(env_value IN_OUT_TOKEN)" ]; then
+elif [ "$NEW_TOKEN" = "1" ]; then
+    CUR_URL="$(env_value IN_OUT_URL)"; CUR_URL="${CUR_URL:-http://localhost:80}"
     echo
     echo "Configurazione API in-out per i transiti (salvata in $ENV_FILE):"
-    read -r -p "  Indirizzo in-out [http://localhost:80]: " IN_OUT_URL
-    IN_OUT_URL="${IN_OUT_URL:-http://localhost:80}"
+    read -r -p "  Indirizzo in-out [$CUR_URL]: " IN_OUT_URL
+    IN_OUT_URL="${IN_OUT_URL:-$CUR_URL}"
     read -r -p "  Utente in-out [baronpesi]: " IN_OUT_USER
     IN_OUT_USER="${IN_OUT_USER:-baronpesi}"
 
@@ -260,11 +309,14 @@ PY
     unset IN_OUT_PWD
 
     if [ -n "$TOKEN" ]; then
+        env_remove IN_OUT_URL IN_OUT_TOKEN
         cat >> "$ENV_FILE" <<EOF
 IN_OUT_URL=$IN_OUT_URL
 IN_OUT_TOKEN=$TOKEN
 EOF
         info "Token API di $IN_OUT_USER salvato in $ENV_FILE"
+    elif [ -n "$(env_value IN_OUT_TOKEN)" ]; then
+        warn "Login non riuscito: mantengo il token API precedente."
     else
         warn "Nessun token: servizio ${TRANSIT_NAME} non installato. Rilancia l'installer quando in-out è raggiungibile."
         TRANSIT_ENABLED=0

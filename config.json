@@ -6,24 +6,12 @@
             "forms": "CUSTOMER",
             "weighers": {
                 "0": {
-                    "P1": "SUPPLIER"
+                    "P1": "CUSTOMER"
                 }
             }
         },
         "message_broker": {
-            "broker": {
-                "enroll_port": 32791,
-                "host": "10.0.6.151",
-                "include_csv": true,
-                "include_images": true,
-                "include_pdf": true,
-                "keepalive": 60,
-                "port": 32790,
-                "publish_timeout": 30,
-                "remote_ssh": true,
-                "ssh_port": 22,
-                "ssh_user": "root"
-            },
+            "broker": null,
             "cert_dir": "/var/opt/in-out/message_broker_certs",
             "client_id": "in-out-debian-7fbeabea",
             "outbox_dir": "/var/opt/in-out/message_broker_outbox"
