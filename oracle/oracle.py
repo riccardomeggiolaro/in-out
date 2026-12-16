@@ -7,7 +7,7 @@ CSV Folder Watcher → Oracle DB
 - CK1/CK2 = <pesa>-<pid>, dove <pesa> è il prefisso del nome file
   (es. file P1_00000-00001.csv → CK1 = P1-00000-00001)
 - Uscita (2a pesata): UPDATE del record di entrata ancora aperto
-  (CK1 che termina con -<pid1>, CK2 vuoto, stessa tessera, il più recente);
+  (CK1 che termina con -<pid1>, CK2 vuoto, stesso cliente, il più recente);
   se non esiste viene inserito completo
 - Elimina il file dopo l'elaborazione (in caso di errori lo sposta in ./errori)
 
@@ -92,7 +92,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 #   0  tipo_soggetto              (ignorato)
 #   1  id_soggetto                (ignorato)
-#   2  ragione_sociale_soggetto   (ignorato)
+#   2  ragione_sociale_soggetto   → CLIENTE1
 #   3  cell_soggetto              (ignorato)
 #   4  cfpiva_soggetto            (ignorato)
 #   5  id_vettore                 (ignorato)
@@ -103,7 +103,7 @@ logger = logging.getLogger(__name__)
 #  10  ragione_sociale_autista    (ignorato)
 #  11  cell_autista               (ignorato)
 #  12  id_tessera                 (ignorato)
-#  13  numero_tessera             → CLIENTE1
+#  13  numero_tessera             (ignorato)
 #  14  codice_tessera             → DESCR
 #  15  id_veicolo                 (ignorato)
 #  16  targa_veicolo              (ignorato)
@@ -124,12 +124,12 @@ logger = logging.getLogger(__name__)
 #   entrata: <pesa1>_<pid1>.csv        → CK1 = <pesa1>-<pid1>
 #   uscita:  <pesa2>_<pid1>_<pid2>.csv → CK2 = <pesa2>-<pid2>
 #   (la pesa della 1a pesata non è nota all'uscita: l'entrata si cerca
-#    per suffisso -<pid1>, CK2 vuoto e stessa tessera)
+#    per suffisso -<pid1>, CK2 vuoto e stesso cliente)
 # TIPO = 'P' se c'è la 1a pesata (entrata o entrata + uscita)
 #        'M' se è solo un'uscita con tara (data1 e pid1 vuoti, peso1 = tara)
 # ID   = MAX(ID)+1 (con retry in caso di collisione)
 # ---------------------------------------------------------------------------
-IDX_NUMERO_TESSERA = 13
+IDX_RAGIONE_SOCIALE_CLIENTE = 2
 IDX_CODICE_TESSERA = 14
 IDX_DATA1  = 22
 IDX_PID1   = 23
@@ -275,7 +275,7 @@ def row_to_record(fields: list, weigher: str) -> dict:
         "pid1": pid1,
         "values": {
             "TIPO":     TIPO_TARA if is_tara else TIPO_PESATA,
-            "CLIENTE1": cut("CLIENTE1", f(IDX_NUMERO_TESSERA)),
+            "CLIENTE1": cut("CLIENTE1", f(IDX_RAGIONE_SOCIALE_CLIENTE)),
             "DESCR":    cut("DESCR", f(IDX_CODICE_TESSERA)),
             "DATA1":    adapt_date("DATA1", dt1),
             "ORA1":     adapt_time("ORA1", dt1),
@@ -322,25 +322,25 @@ SELECT ID FROM (
     SELECT ID FROM {table}
      WHERE SUBSTR(CK1, -LENGTH(:pid1_suffix)) = :pid1_suffix
        AND CK2 IS NULL
-       {tessera_filter}
+       {cliente_filter}
      ORDER BY ID DESC
 ) WHERE ROWNUM = 1
 """
 
 
-def find_entrata(cur, pid1: str, numero_tessera):
+def find_entrata(cur, pid1: str, cliente):
     """
     Cerca il record di entrata ancora aperto:
     CK1 che termina con '-<pid1>' (qualsiasi pesa), CK2 vuoto,
-    stessa tessera (se presente nel CSV), il più recente.
+    stesso cliente (se presente nel CSV), il più recente.
     """
     params = {"pid1_suffix": f"-{pid1}"}
-    tessera_filter = ""
-    if numero_tessera:
-        tessera_filter = "AND CLIENTE1 = :cliente1"
-        params["cliente1"] = numero_tessera
+    cliente_filter = ""
+    if cliente:
+        cliente_filter = "AND CLIENTE1 = :cliente1"
+        params["cliente1"] = cliente
     cur.execute(
-        FIND_ENTRATA_SQL.format(table=table(), tessera_filter=tessera_filter),
+        FIND_ENTRATA_SQL.format(table=table(), cliente_filter=cliente_filter),
         params,
     )
     row = cur.fetchone()
@@ -350,7 +350,7 @@ def find_entrata(cur, pid1: str, numero_tessera):
 def update_uscita(cur, record_id: int, values: dict):
     """Aggiorna il record di entrata con i dati di uscita."""
     upd_cols = ["DATA2", "ORA2", "CK2", "PESO2", "NETTO", "STATO_IMPORTAZIONE"]
-    # Aggiorna la tessera solo se presente nel CSV
+    # Aggiorna cliente e codice tessera solo se presenti nel CSV
     for c in ("CLIENTE1", "DESCR"):
         if values.get(c):
             upd_cols.append(c)
