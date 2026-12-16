@@ -45,7 +45,7 @@ def get_access_by_identify_if_uncomplete(identify: str):
             selectinload(Access.in_out).selectinload(InOut.weight1),
             selectinload(Access.in_out).selectinload(InOut.weight2),
             selectinload(Access.in_out).selectinload(InOut.material)
-        ).join(
+        ).outerjoin(
             Vehicle, Access.idVehicle == Vehicle.id
         ).outerjoin(
             CardRegistry, Access.idCardRegistry == CardRegistry.id

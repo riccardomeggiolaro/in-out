@@ -50,7 +50,7 @@ def get_access_by_vehicle_id_or_badge_if_uncomplete(vehicle_id: int, badge: str 
             joinedload(Access.vector),
             joinedload(Access.driver),
             joinedload(Access.vehicle)
-        ).join(
+        ).outerjoin(
             Vehicle, Access.idVehicle == Vehicle.id
         ).outerjoin(
             CardRegistry, Access.idCardRegistry == CardRegistry.id
