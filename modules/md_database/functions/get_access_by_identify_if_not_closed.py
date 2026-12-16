@@ -4,7 +4,7 @@ from modules.md_database.md_database import SessionLocal, Access, Vehicle, CardR
 def get_access_by_identify_if_not_closed(identify: str):
     session = SessionLocal()
     try:
-        access = session.query(Access).join(
+        access = session.query(Access).outerjoin(
             Vehicle, Access.idVehicle == Vehicle.id
         ).outerjoin(
             CardRegistry, Access.idCardRegistry == CardRegistry.id
