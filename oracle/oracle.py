@@ -7,7 +7,8 @@ CSV Folder Watcher → Oracle DB
 - CK1/CK2 = <pesa>-<pid>, dove <pesa> è il prefisso del nome file
   (es. file P1_00000-00001.csv → CK1 = P1-00000-00001)
 - Uscita (2a pesata): UPDATE del record di entrata ancora aperto
-  (CK1 che termina con -<pid1>, CK2 vuoto, stesso cliente, il più recente);
+  (CK1 che termina con -<pid1>, CK2 vuoto, stesso cliente e stesso codice
+  tessera, il più recente);
   se non esiste viene inserito completo
 - Elimina il file dopo l'elaborazione (in caso di errori lo sposta in ./errori)
 
@@ -342,25 +343,29 @@ SELECT ID FROM (
     SELECT ID FROM {table}
      WHERE SUBSTR(CK1, -LENGTH(:pid1_suffix)) = :pid1_suffix
        AND CK2 IS NULL
-       {cliente_filter}
+       {filters}
      ORDER BY ID DESC
 ) WHERE ROWNUM = 1
 """
 
 
-def find_entrata(cur, pid1: str, cliente):
+def find_entrata(cur, pid1: str, cliente, tessera):
     """
     Cerca il record di entrata ancora aperto:
     CK1 che termina con '-<pid1>' (qualsiasi pesa), CK2 vuoto,
-    stesso cliente (se presente nel CSV), il più recente.
+    stesso cliente e stesso codice tessera (ciascuno se presente nel CSV),
+    il più recente.
     """
     params = {"pid1_suffix": f"-{pid1}"}
-    cliente_filter = ""
+    filters = []
     if cliente:
-        cliente_filter = "AND CLIENTE1 = :cliente1"
+        filters.append("AND CLIENTE1 = :cliente1")
         params["cliente1"] = cliente
+    if tessera:
+        filters.append("AND DESCR = :tessera")
+        params["tessera"] = tessera
     cur.execute(
-        FIND_ENTRATA_SQL.format(table=table(), cliente_filter=cliente_filter),
+        FIND_ENTRATA_SQL.format(table=table(), filters="\n       ".join(filters)),
         params,
     )
     row = cur.fetchone()
@@ -387,12 +392,13 @@ def save_row(cur, fields: list, weigher: str) -> str:
     rec = row_to_record(fields, weigher)
     values = rec["values"]
     if rec["is_uscita"] and rec["pid1"]:
-        record_id = find_entrata(cur, rec["pid1"], values["CLIENTE1"])
+        record_id = find_entrata(cur, rec["pid1"], values["CLIENTE1"], values["DESCR"])
         if record_id is not None:
             update_uscita(cur, record_id, values)
             return f"UPDATE uscita ID={record_id} CK2={values['CK2']}"
         logger.warning(
-            f"  Entrata con pid1={rec['pid1']} non trovata: inserisco record completo"
+            f"  Entrata aperta con pid1={rec['pid1']}, cliente={values['CLIENTE1']!r}, "
+            f"tessera={values['DESCR']!r} non trovata: inserisco record completo"
         )
     new_id = insert_record(cur, values)
     kind = "uscita" if rec["is_uscita"] else "entrata"
