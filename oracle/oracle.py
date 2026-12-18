@@ -19,6 +19,11 @@ Variabili d'ambiente (oppure file .env nella cartella dello script):
     ORA_USER=...
     ORA_PASS=...
     ORA_SCHEMA=PESA_BA                     (opzionale)
+    ORA_CLIENT_LIB=/opt/oracle/instantclient_19_29
+                                           (opzionale: modalità thick con
+                                            Oracle Instant Client, necessaria
+                                            per database più vecchi di 12.1,
+                                            es. 11g; vuota = modalità thin)
     ORACLE_ENV_FILE=/percorso/.env         (opzionale, file .env alternativo)
 """
 
@@ -75,6 +80,8 @@ ORA_USER    = os.environ.get("ORA_USER",    "PESA_BA")
 ORA_PASS    = os.environ.get("ORA_PASS",    "")  # obbligatoria: nessun default
 ORA_DSN     = os.environ.get("ORA_DSN",     "localhost:1521/XEPDB1")
 ORA_SCHEMA  = os.environ.get("ORA_SCHEMA",  "PESA_BA")
+# Cartella dell'Oracle Instant Client: se impostata si usa la modalità thick
+ORA_CLIENT_LIB = os.environ.get("ORA_CLIENT_LIB", "")
 ORA_TABLE   = "ARCHIVIO"
 
 TIPO_PESATA = "P"   # entrata, oppure entrata + uscita
@@ -148,8 +155,21 @@ INSERT_RETRY = 5
 COLUMNS: dict = {}
 
 
+def init_oracle_mode():
+    """
+    Modalità thin (default, nessun client) oppure thick se ORA_CLIENT_LIB è
+    impostata: la thin funziona solo con database 12.1 o successivi.
+    """
+    if not ORA_CLIENT_LIB:
+        logger.info("Modalità Oracle: thin")
+        return
+    oracledb.init_oracle_client(lib_dir=ORA_CLIENT_LIB)
+    version = ".".join(str(n) for n in oracledb.clientversion())
+    logger.info(f"Modalità Oracle: thick (Instant Client {version} in {ORA_CLIENT_LIB})")
+
+
 def get_connection():
-    """Apre una connessione Oracle thin (nessun client necessario)."""
+    """Apre una connessione Oracle (thin o thick, vedi init_oracle_mode)."""
     return oracledb.connect(user=ORA_USER, password=ORA_PASS, dsn=ORA_DSN)
 
 
@@ -474,6 +494,12 @@ def main():
 
     watch_path = Path(WATCH_DIR)
     watch_path.mkdir(parents=True, exist_ok=True)
+
+    try:
+        init_oracle_mode()
+    except Exception as e:
+        logger.error(f"Impossibile caricare l'Oracle Instant Client da {ORA_CLIENT_LIB}: {e}")
+        raise SystemExit(1)
 
     try:
         load_columns_metadata()
