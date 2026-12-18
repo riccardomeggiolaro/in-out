@@ -4,8 +4,8 @@ CSV Folder Watcher → Oracle DB
 - Carica i dati di pesatura nella tabella PESA_BA.ARCHIVIO
 - STATO_IMPORTAZIONE sempre = 1
 - Entrata (solo 1a pesata): INSERT
-- CK1/CK2 = <pesa>-<pid>, dove <pesa> è il prefisso del nome file
-  (es. file P1_00000-00001.csv → CK1 = P1-00000-00001)
+- CK1/CK2 = <pesa>-1-<pid>, dove <pesa> è il prefisso del nome file
+  (es. file P1_00000-00001.csv → CK1 = P1-1-00000-00001)
 - Uscita (2a pesata): UPDATE del record di entrata ancora aperto
   (CK1 che termina con -<pid1>, CK2 vuoto, stesso cliente e stesso codice
   tessera, il più recente);
@@ -121,18 +121,18 @@ logger = logging.getLogger(__name__)
 #  20  note                       (ignorato)
 #  21  referenza_documento        (ignorato)
 #  22  data1 (DD/MM/YYYY HH:MM)   → DATA1 + ORA1
-#  23  pid1                       → CK1 = <pesa>-<pid1>
+#  23  pid1                       → CK1 = <pesa>-1-<pid1>
 #  24  peso1                      → PESO1
 #  25  data2 (DD/MM/YYYY HH:MM)   → DATA2 + ORA2
-#  26  pid2                       → CK2 = <pesa>-<pid2>
+#  26  pid2                       → CK2 = <pesa>-1-<pid2>
 #  27  peso2                      → PESO2
 #  28  netto                      → NETTO (solo uscita)
 #
 # <pesa> = prefisso del nome file fino al primo '_'
-#   entrata: <pesa1>_<pid1>.csv        → CK1 = <pesa1>-<pid1>
-#   uscita:  <pesa2>_<pid1>_<pid2>.csv → CK2 = <pesa2>-<pid2>
+#   entrata: <pesa1>_<pid1>.csv        → CK1 = <pesa1>-1-<pid1>
+#   uscita:  <pesa2>_<pid1>_<pid2>.csv → CK2 = <pesa2>-1-<pid2>
 #   (la pesa della 1a pesata non è nota all'uscita: l'entrata si cerca
-#    per suffisso -<pid1>, CK2 vuoto e stesso cliente)
+#    per suffisso -<pid1>, CK2 vuoto, stesso cliente e stessa tessera)
 # TIPO = 'P' se c'è la 1a pesata (entrata o entrata + uscita)
 #        'M' se è solo un'uscita con tara (data1 e pid1 vuoti, peso1 = tara)
 # ID   = MAX(ID)+1 (con retry in caso di collisione)
@@ -264,7 +264,7 @@ def weigher_from_filename(filepath: Path) -> str:
 def make_ck(weigher: str, pid: str) -> str:
     if not pid:
         return ""
-    return f"{weigher}-{pid}" if weigher else pid
+    return f"{weigher}-1-{pid}" if weigher else pid
 
 
 def row_to_record(fields: list, weigher: str) -> dict:
