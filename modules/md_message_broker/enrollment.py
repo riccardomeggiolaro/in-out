@@ -1,9 +1,11 @@
 """
 Registrazione automatica sul broker MQTT (certificato client senza configurazione).
 
-1. Al primo contatto la CA del broker viene scaricata da https://host:porta/ca.crt
-   senza verificarla (fiducia al primo contatto) e poi usata per verificare il
-   servizio stesso e, in seguito, la connessione MQTT.
+1. Al primo contatto la CA del broker viene chiesta a https://host/ca.crt (porta 443),
+   verificando il certificato pubblico del dominio (es. Let's Encrypt). Se il broker
+   non lo pubblica (rete locale, indirizzo IP) viene scaricata dal servizio di
+   registrazione senza verificarla (fiducia al primo contatto). Poi serve a
+   verificare il servizio stesso e la connessione MQTT.
 2. La chiave privata (EC P-256) viene generata qui e non lascia mai l'in-out:
    al broker arriva solo una richiesta CSR con CN = client ID.
 3. Il broker firma subito la richiesta e ritorna il certificato.
@@ -11,8 +13,13 @@ Registrazione automatica sul broker MQTT (certificato client senza configurazion
    attuale e rilascia il nuovo senza bisogno di altro.
 5. Se la connessione MQTT viene rifiutata, la CRL del broker dice se il certificato
    è stato revocato (nuova registrazione) o sospeso (canale chiuso: si aspetta).
+6. Se il broker ha una CA diversa da quella salvata (es. reinstallato senza backup),
+   la nuova viene accettata solo da https://host/ca.crt con certificato pubblico
+   valido per il dominio: mai senza verifica, altrimenti chiunque si mettesse al
+   posto del broker potrebbe ricevere le pesate e usare l'accesso remoto.
 """
 import http.client
+import ipaddress
 import json
 import os
 import ssl
@@ -20,6 +27,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import certifi
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -101,10 +109,13 @@ def _public_der(public_key) -> bytes:
 # ALPN della registrazione: sulla porta unica del broker (443) smista la connessione
 # verso il servizio di registrazione. Sulla porta dedicata (8884) viene ignorato.
 ALPN_ENROLL = "baronpesi-enroll"
+# Porta HTTPS con il certificato pubblico del dominio (pannello del broker)
+PUBLIC_PORT = 443
 
 
-def _request(host: str, port: int, method: str, path: str, ctx: ssl.SSLContext, body: Optional[dict] = None):
-	ctx.set_alpn_protocols([ALPN_ENROLL])
+def _request(host: str, port: int, method: str, path: str, ctx: ssl.SSLContext, body: Optional[dict] = None,
+			 alpn: str = ALPN_ENROLL):
+	ctx.set_alpn_protocols([alpn])
 	conn = http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=ctx)
 	try:
 		headers = {"Accept": "application/json"}
@@ -118,24 +129,16 @@ def _request(host: str, port: int, method: str, path: str, ctx: ssl.SSLContext, 
 	except ssl.SSLCertVerificationError as e:
 		raise EnrollmentError(
 			f"Il certificato del broker non è valido per '{host}' ({e.verify_message}). "
-			"L'host deve coincidere con BROKER_HOST del broker; se il broker è stato reinstallato "
-			"elimina e reimposta la configurazione per scaricare la nuova CA.",
+			"L'host deve coincidere con BROKER_HOST del broker",
 			"tls",
 		)
 	except (OSError, http.client.HTTPException) as e:
-		raise EnrollmentError(f"Servizio di registrazione {host}:{port} non raggiungibile: {e}", "network")
+		raise EnrollmentError(f"Servizio {host}:{port} non raggiungibile: {e}", "network")
 	finally:
 		conn.close()
 
 
-def _fetch_ca(host: str, port: int) -> x509.Certificate:
-	"""Primo contatto: scarica la CA senza verifica (fiducia al primo contatto)."""
-	ctx = ssl.create_default_context()
-	ctx.check_hostname = False
-	ctx.verify_mode = ssl.CERT_NONE
-	status, data = _request(host, port, "GET", "/ca.crt", ctx)
-	if status != 200:
-		raise EnrollmentError(f"Download della CA dal broker fallito (HTTP {status})", "ca")
+def _parse_ca(data: bytes) -> x509.Certificate:
 	try:
 		ca = x509.load_pem_x509_certificate(data)
 		if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
@@ -143,6 +146,61 @@ def _fetch_ca(host: str, port: int) -> x509.Certificate:
 	except (ValueError, x509.ExtensionNotFound) as e:
 		raise EnrollmentError(f"La CA ricevuta dal broker non è valida: {e}", "ca")
 	return ca
+
+
+def _is_ip(host: str) -> bool:
+	try:
+		ipaddress.ip_address(host.strip("[]"))
+		return True
+	except ValueError:
+		return False
+
+
+def fetch_public_ca(host: str) -> x509.Certificate:
+	"""CA del broker da https://host/ca.crt, verificando il certificato pubblico del dominio."""
+	if _is_ip(host):
+		raise EnrollmentError("il broker è configurato con un indirizzo IP e non con un nome di dominio", "public_ca")
+	ctx = ssl.create_default_context()
+	ctx.load_verify_locations(certifi.where())
+	status, data = _request(host, PUBLIC_PORT, "GET", "/ca.crt", ctx, alpn="http/1.1")
+	if status != 200:
+		raise EnrollmentError(f"https://{host}/ca.crt non disponibile (HTTP {status})", "public_ca")
+	return _parse_ca(data)
+
+
+def replaced_ca(host: str, ca_path: str) -> Optional[x509.Certificate]:
+	"""Nuova CA del broker (verificata tramite il dominio), None se è quella già salvata."""
+	new = fetch_public_ca(host)
+	old = load_certificate(ca_path)
+	return None if old is not None and old == new else new
+
+
+def install_ca(ca: x509.Certificate, ca_path: str, cert_path: str) -> None:
+	"""Sostituisce la CA salvata. Prima si toglie il certificato client, firmato dalla vecchia:
+	se ci si interrompe a metà, al giro successivo si riparte da qui."""
+	try:
+		os.remove(cert_path)
+	except FileNotFoundError:
+		pass
+	except OSError as e:
+		raise EnrollmentError(f"Impossibile eliminare {cert_path}: {e}", "file_access")
+	_write_atomic(ca_path, ca.public_bytes(serialization.Encoding.PEM))
+
+
+def _fetch_ca(host: str, port: int) -> x509.Certificate:
+	"""Primo contatto: CA verificata tramite il dominio o, se non è pubblicata, senza
+	verifica dal servizio di registrazione (fiducia al primo contatto)."""
+	try:
+		return fetch_public_ca(host)
+	except EnrollmentError:
+		pass
+	ctx = ssl.create_default_context()
+	ctx.check_hostname = False
+	ctx.verify_mode = ssl.CERT_NONE
+	status, data = _request(host, port, "GET", "/ca.crt", ctx)
+	if status != 200:
+		raise EnrollmentError(f"Download della CA dal broker fallito (HTTP {status})", "ca")
+	return _parse_ca(data)
 
 
 # Stato del certificato client secondo la CRL del broker
@@ -161,6 +219,10 @@ def certificate_status(host: str, port: int, ca_path: str, cert_path: str) -> Op
 	cert = load_certificate(cert_path)
 	if ca is None or cert is None:
 		return None
+	try:
+		cert.verify_directly_issued_by(ca)
+	except Exception:
+		return STATUS_REVOKED  # rilasciato da un'altra CA: il broker non lo accetterà mai
 	ctx = ssl.create_default_context(cadata=ca.public_bytes(serialization.Encoding.PEM).decode())
 	status, data = _request(host, port, "GET", "/crl.pem", ctx)
 	if status != 200:

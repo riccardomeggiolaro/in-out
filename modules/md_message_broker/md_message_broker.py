@@ -20,6 +20,7 @@ Funzionamento:
   l'host del broker. L'in-out genera la sua chiave, si registra sul servizio di
   registrazione del broker (porta 8884, o 443 con la porta unica: la connessione
   dichiara l'ALPN "baronpesi-enroll", quella MQTT "mqtt") e rinnova il certificato.
+  Se la CA del broker cambia, scarica la nuova dal dominio del broker e si registra da solo.
 - Accesso remoto (vedi `remote_tunnel.py`): sulla stessa connessione il pannello del
   broker inoltra richieste HTTP e websocket all'API locale dell'in-out, e apre un
   terminale SSH verso il sshd locale (vedi `remote_ssh.py`).
@@ -297,6 +298,32 @@ class ModuleMessageBroker:
 		self._next_enroll_attempt = 0.0
 		self._wake.set()
 
+	def _recover_ca(self, config: MessageBrokerDTO) -> bool:
+		"""
+		Il broker non è riconosciuto dalla CA salvata: se la CA è cambiata, la nuova viene
+		presa dal dominio del broker (certificato pubblico verificato) e l'in-out si registra
+		di nuovo. Ritorna True se la CA è stata sostituita. Va chiamato con _enroll_lock.
+		"""
+		try:
+			ca = enrollment.replaced_ca(config.host, self.cert_path("ca"))
+			if ca is None:
+				return False  # stessa CA: il problema è un altro (es. host o certificato del server)
+			enrollment.install_ca(ca, self.cert_path("ca"), self.cert_path("cert"))
+		except enrollment.EnrollmentError as e:
+			problem = (
+				f"Il broker {config.host} non è riconosciuto dalla CA salvata e non è stato possibile verificarne "
+				f"una nuova: {e}. Se il broker è stato reinstallato, elimina e reimposta la configurazione."
+			)
+			if problem != self.certificate_problem:
+				lb_log.error(problem)
+			self.certificate_problem = problem
+			return False
+		self._next_enroll_attempt = 0.0
+		self._next_cert_check = 0.0
+		self.certificate_problem = "La CA del broker è cambiata: nuova registrazione in corso"
+		lb_log.warning(f"{self.certificate_problem} (nuova CA verificata da https://{config.host}/ca.crt)")
+		return True
+
 	def _check_certificate_after_failure(self, config: MessageBrokerDTO) -> None:
 		"""
 		Connessione MQTT fallita: controlla sulla CRL del broker se il certificato è stato
@@ -312,6 +339,9 @@ class ModuleMessageBroker:
 			status = enrollment.certificate_status(config.host, config.enroll_port, self.cert_path("ca"), self.cert_path("cert"))
 		except enrollment.EnrollmentError as e:
 			lb_log.warning(f"Impossibile verificare lo stato del certificato: {e}")
+			if e.code == "tls":
+				with self._enroll_lock:
+					self._recover_ca(config)
 			return
 		if status == enrollment.STATUS_REVOKED:
 			with self._enroll_lock:
@@ -390,6 +420,8 @@ class ModuleMessageBroker:
 				with open(self._owner_path(), "w", encoding="utf-8") as f:
 					f.write(config.host)
 			except enrollment.EnrollmentError as e:
+				if e.code == "tls" and self.has_ca() and self._recover_ca(config):
+					return False  # al prossimo giro si registra con la nuova CA
 				self.enroll_error = f"{action} del certificato fallita: {e}"
 				self._next_enroll_attempt = now + (RENEW_RETRY if has else ENROLL_RETRY)
 				lb_log.error(self.enroll_error)
