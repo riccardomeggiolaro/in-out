@@ -14,14 +14,19 @@ Registrazione automatica sul broker MQTT (certificato client senza configurazion
 5. Se la connessione MQTT viene rifiutata, la CRL del broker dice se il certificato
    è stato revocato (nuova registrazione) o sospeso (canale chiuso: si aspetta).
 6. Se il broker ha una CA diversa da quella salvata (es. reinstallato senza backup),
-   la nuova viene accettata solo da https://host/ca.crt con certificato pubblico
-   valido per il dominio: mai senza verifica, altrimenti chiunque si mettesse al
+   la nuova viene accettata solo con una prova: il segreto ricevuto dal broker quando
+   era ancora riconosciuto (vale anche con un indirizzo IP), oppure https://host/ca.crt
+   con certificato pubblico valido per il dominio. Mai senza verifica, altrimenti chiunque si mettesse al
    posto del broker potrebbe ricevere le pesate e usare l'accesso remoto.
 """
+import base64
+import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
 import os
+import secrets
 import ssl
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -30,7 +35,7 @@ from typing import Optional
 import certifi
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, padding
 from cryptography.x509.oid import NameOID
 
 TIMEOUT = 20
@@ -127,10 +132,12 @@ def _request(host: str, port: int, method: str, path: str, ctx: ssl.SSLContext, 
 		resp = conn.getresponse()
 		return resp.status, resp.read()
 	except ssl.SSLCertVerificationError as e:
+		# 62/64: la catena è valida ma il certificato è per un altro nome o indirizzo
+		code = "tls_host" if e.verify_code in (62, 64) else "tls"
 		raise EnrollmentError(
 			f"Il certificato del broker non è valido per '{host}' ({e.verify_message}). "
 			"L'host deve coincidere con BROKER_HOST del broker",
-			"tls",
+			code,
 		)
 	except (OSError, http.client.HTTPException) as e:
 		raise EnrollmentError(f"Servizio {host}:{port} non raggiungibile: {e}", "network")
@@ -168,9 +175,84 @@ def fetch_public_ca(host: str) -> x509.Certificate:
 	return _parse_ca(data)
 
 
-def replaced_ca(host: str, ca_path: str) -> Optional[x509.Certificate]:
-	"""Nuova CA del broker (verificata tramite il dominio), None se è quella già salvata."""
-	new = fetch_public_ca(host)
+def _fingerprint(ca: x509.Certificate) -> str:
+	return ca.fingerprint(hashes.SHA256()).hex()
+
+
+def refresh_recovery_secret(host: str, port: int, client_id: str, ca_path: str, key_path: str, secret_path: str) -> bool:
+	"""Riceve dal broker (verificato con la CA salvata) il segreto con cui riconoscerlo se cambia
+	la CA. Ritorna True se è nuovo, False se è già salvato o il broker non lo prevede."""
+	ca = load_certificate(ca_path)
+	if ca is None:
+		return False
+	key = _load_or_create_key(key_path)
+	message = f"baronpesi-secret|{client_id}|{_fingerprint(ca)}".encode()
+	if isinstance(key, ec.EllipticCurvePrivateKey):
+		signature = key.sign(message, ec.ECDSA(hashes.SHA256()))
+	else:
+		signature = key.sign(message, padding.PKCS1v15(), hashes.SHA256())
+	ctx = ssl.create_default_context(cadata=ca.public_bytes(serialization.Encoding.PEM).decode())
+	status, data = _request(host, port, "POST", "/recovery/secret", ctx, {
+		"client_id": client_id, "signature": base64.b64encode(signature).decode(),
+	})
+	if status != 200:
+		return False
+	try:
+		secret = json.loads(data)["secret"]
+		if len(secret) < 32:
+			raise ValueError
+	except (ValueError, KeyError, TypeError):
+		raise EnrollmentError("Segreto di recupero ricevuto dal broker non valido", "recovery")
+	if _read_secret(secret_path) == secret:
+		return False
+	_write_atomic(secret_path, secret.encode(), 0o600)
+	return True
+
+
+def _read_secret(path: str) -> Optional[str]:
+	try:
+		with open(path, "r", encoding="utf-8") as f:
+			return f.read().strip() or None
+	except (OSError, ValueError):
+		return None
+
+
+def fetch_proven_ca(host: str, port: int, client_id: str, secret: str) -> x509.Certificate:
+	"""CA attuale del broker, accettata solo se il broker dimostra di conoscere il segreto di questo in-out."""
+	ctx = ssl.create_default_context()
+	ctx.check_hostname = False
+	ctx.verify_mode = ssl.CERT_NONE  # la CA non è ancora nota: la verifica è la prova qui sotto
+	nonce = secrets.token_hex(32)
+	status, data = _request(host, port, "POST", "/recovery/ca", ctx, {"client_id": client_id, "nonce": nonce})
+	if status != 200:
+		raise EnrollmentError(f"il broker non fornisce la prova di recupero (HTTP {status}): controlla RECOVERY_KEY", "recovery")
+	try:
+		payload = json.loads(data)
+		ca = _parse_ca(payload["ca"].encode())
+		proof = payload["proof"].encode()
+	except (ValueError, KeyError, TypeError, AttributeError):
+		raise EnrollmentError("prova di recupero non valida", "recovery")
+	message = f"baronpesi-ca|{client_id}|{nonce}|{_fingerprint(ca)}".encode()
+	if not hmac.compare_digest(proof, hmac.new(secret.encode(), message, hashlib.sha256).hexdigest().encode()):
+		raise EnrollmentError("il broker non ha dimostrato di essere quello conosciuto (RECOVERY_KEY diversa?)", "recovery")
+	return ca
+
+
+def replaced_ca(host: str, port: int, client_id: str, ca_path: str, secret_path: str) -> Optional[x509.Certificate]:
+	"""Nuova CA del broker, verificata con il segreto di recupero o tramite il dominio. None se è quella già salvata."""
+	secret = _read_secret(secret_path)
+	problem = "nessun segreto di recupero ricevuto prima del cambio"
+	new = None
+	if secret:
+		try:
+			new = fetch_proven_ca(host, port, client_id, secret)
+		except EnrollmentError as e:
+			problem = str(e)
+	if new is None:
+		try:
+			new = fetch_public_ca(host)
+		except EnrollmentError as e:
+			raise EnrollmentError(f"{problem}; {e}", e.code)
 	old = load_certificate(ca_path)
 	return None if old is not None and old == new else new
 
