@@ -20,7 +20,7 @@ Funzionamento:
   l'host del broker. L'in-out genera la sua chiave, si registra sul servizio di
   registrazione del broker (porta 8884, o 443 con la porta unica: la connessione
   dichiara l'ALPN "baronpesi-enroll", quella MQTT "mqtt") e rinnova il certificato.
-  Se la CA del broker cambia, scarica la nuova dal dominio del broker e si registra da solo.
+  Se la CA del broker cambia, verifica la nuova (segreto di recupero o dominio) e si registra da solo.
 - Accesso remoto (vedi `remote_tunnel.py`): sulla stessa connessione il pannello del
   broker inoltra richieste HTTP e websocket all'API locale dell'in-out, e apre un
   terminale SSH verso il sshd locale (vedi `remote_ssh.py`).
@@ -61,6 +61,8 @@ CERT_FILES = {
 	"cert": "client.crt",
 	"key": "client.key",
 }
+# Segreto con cui riconoscere il broker se cambia la CA (vedi enrollment.py)
+RECOVERY_FILE = "recovery.secret"
 # Host del broker a cui appartengono i certificati: se cambia host si riparte da zero
 OWNER_FILE = "broker_host"
 # Ultima richiesta di nuovo certificato ricevuta dal broker ed eseguita
@@ -185,6 +187,7 @@ class ModuleMessageBroker:
 		self._next_enroll_attempt = 0.0
 		self._renewed = threading.Event()
 		self._next_status_check = 0.0
+		self._next_recovery_check = 0.0
 		# Nuovo certificato richiesto dal broker (request_id del comando), None se nessuna richiesta
 		self._renew_request: Optional[str] = None
 		self._next_idle_connect = 0.0
@@ -217,6 +220,9 @@ class ModuleMessageBroker:
 	def has_client_certificate(self) -> bool:
 		return os.path.isfile(self.cert_path("cert")) and os.path.isfile(self.cert_path("key"))
 
+	def _recovery_path(self) -> str:
+		return os.path.join(self.cert_dir, RECOVERY_FILE)
+
 	def _owner_path(self) -> str:
 		return os.path.join(self.cert_dir, OWNER_FILE)
 
@@ -230,7 +236,7 @@ class ModuleMessageBroker:
 	def _clear_certificates(self) -> None:
 		"""Elimina CA e certificato. La chiave resta: se il "nuovo" host è lo stesso broker
 		(es. da IP a nome DNS) la riconosce e rilascia subito un nuovo certificato."""
-		for path in (self.cert_path("ca"), self.cert_path("cert"), self._owner_path()):
+		for path in (self.cert_path("ca"), self.cert_path("cert"), self._owner_path(), self._recovery_path()):
 			try:
 				os.remove(path)
 			except FileNotFoundError:
@@ -298,14 +304,30 @@ class ModuleMessageBroker:
 		self._next_enroll_attempt = 0.0
 		self._wake.set()
 
+	def _refresh_recovery_secret(self, config: MessageBrokerDTO) -> None:
+		"""Mentre il broker è riconosciuto, riceve (e tiene aggiornato) il segreto di recupero."""
+		now = time.monotonic()
+		if now < self._next_recovery_check:
+			return
+		self._next_recovery_check = now + CERT_CHECK_INTERVAL
+		try:
+			if enrollment.refresh_recovery_secret(
+				config.host, config.enroll_port, self.client_id,
+				self.cert_path("ca"), self.cert_path("key"), self._recovery_path(),
+			):
+				lb_log.info("Recupero automatico attivo: il broker sarà riconosciuto anche se cambia la CA")
+		except enrollment.EnrollmentError as e:
+			self._next_recovery_check = now + 10 * ENROLL_RETRY
+			lb_log.warning(f"Segreto di recupero non ricevuto: {e}")
+
 	def _recover_ca(self, config: MessageBrokerDTO) -> bool:
 		"""
 		Il broker non è riconosciuto dalla CA salvata: se la CA è cambiata, la nuova viene
-		presa dal dominio del broker (certificato pubblico verificato) e l'in-out si registra
-		di nuovo. Ritorna True se la CA è stata sostituita. Va chiamato con _enroll_lock.
+		accettata solo se verificata (segreto di recupero o dominio) e l'in-out si registra di nuovo. Ritorna True se la CA è stata sostituita. Va chiamato con _enroll_lock.
 		"""
 		try:
-			ca = enrollment.replaced_ca(config.host, self.cert_path("ca"))
+			ca = enrollment.replaced_ca(
+				config.host, config.enroll_port, self.client_id, self.cert_path("ca"), self._recovery_path())
 			if ca is None:
 				return False  # stessa CA: il problema è un altro (es. host o certificato del server)
 			enrollment.install_ca(ca, self.cert_path("ca"), self.cert_path("cert"))
@@ -321,7 +343,8 @@ class ModuleMessageBroker:
 		self._next_enroll_attempt = 0.0
 		self._next_cert_check = 0.0
 		self.certificate_problem = "La CA del broker è cambiata: nuova registrazione in corso"
-		lb_log.warning(f"{self.certificate_problem} (nuova CA verificata da https://{config.host}/ca.crt)")
+		lb_log.warning(f"{self.certificate_problem} (nuova CA verificata)")
+		self._next_recovery_check = 0.0
 		return True
 
 	def _check_certificate_after_failure(self, config: MessageBrokerDTO) -> None:
@@ -342,6 +365,8 @@ class ModuleMessageBroker:
 			if e.code == "tls":
 				with self._enroll_lock:
 					self._recover_ca(config)
+			elif e.code == "tls_host":
+				self.certificate_problem = str(e)  # stessa CA, indirizzo sbagliato
 			return
 		if status == enrollment.STATUS_REVOKED:
 			with self._enroll_lock:
@@ -486,6 +511,7 @@ class ModuleMessageBroker:
 			self._next_enroll_attempt = 0.0
 			self._next_idle_connect = 0.0
 			self._next_status_check = 0.0
+			self._next_recovery_check = 0.0
 		connected = self._ensure_connected() if config else False
 		self._wake.set()
 		return connected
@@ -754,6 +780,8 @@ class ModuleMessageBroker:
 							else:
 								self._next_idle_connect = time.monotonic() + self._backoff
 								self._backoff = min(self._backoff * 2, BACKOFF_MAX)
+						if self._connected.is_set():
+							self._refresh_recovery_secret(config)
 					self._wake.wait(1)
 					self._wake.clear()
 					continue
