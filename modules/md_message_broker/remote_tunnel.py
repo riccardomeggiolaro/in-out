@@ -20,6 +20,9 @@ Ogni messaggio è: intestazione JSON su una riga, "\\n", corpo binario.
     {"t":"ws_msg","id","bin"} + dati                         {"t":"ws_msg","id","bin"} + dati
     {"t":"ws_close","id","code"}                             {"t":"ws_close","id","code"}
 
+Sulla linea i nomi sono accorciati e i messaggi grandi compressi (vedi `tunnel_codec.py`, uguale a
+quello del broker): qui si usano sempre quelli lunghi.
+
 Il peso in tempo reale arriva dalla pesa più volte al secondo anche quando non cambia: per non
 consumare la linea dell'impianto (es. SIM a consumo) un peso uguale al precedente non viene
 inoltrato, vedi `WeightFilter`. Chi si collega direttamente all'in-out riceve tutto come sempre.
@@ -42,6 +45,7 @@ import libs.lb_config as lb_config
 import libs.lb_log as lb_log
 from modules.md_message_broker import remote_info
 from modules.md_message_broker.remote_ssh import RemoteSSH
+from modules.md_message_broker.tunnel_codec import decode, encode
 
 try:  # import a livello di modulo: così PyInstaller include anche websockets.sync
 	from websockets.sync.client import connect as ws_connect
@@ -64,18 +68,6 @@ HOP_BY_HOP = {
 	"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
 	"trailers", "transfer-encoding", "upgrade", "content-length", "proxy-connection",
 }
-
-
-def encode(header: dict, body: bytes = b"") -> bytes:
-	return json.dumps(header, separators=(",", ":"), ensure_ascii=True).encode() + b"\n" + body
-
-
-def decode(payload: bytes):
-	head, _, body = payload.partition(b"\n")
-	header = json.loads(head)
-	if not isinstance(header, dict):
-		raise ValueError("intestazione non valida")
-	return header, body
 
 
 def _local_port() -> int:
