@@ -20,6 +20,10 @@ Ogni messaggio è: intestazione JSON su una riga, "\\n", corpo binario.
     {"t":"ws_msg","id","bin"} + dati                         {"t":"ws_msg","id","bin"} + dati
     {"t":"ws_close","id","code"}                             {"t":"ws_close","id","code"}
 
+Il peso in tempo reale arriva dalla pesa più volte al secondo anche quando non cambia: per non
+consumare la linea dell'impianto (es. SIM a consumo) un peso uguale al precedente non viene
+inoltrato, vedi `WeightFilter`. Chi si collega direttamente all'in-out riceve tutto come sempre.
+
 L'accesso remoto si può disattivare con `app_api.message_broker.remote_access = false`.
 
 Il pannello può chiedere lo stato della macchina con {"t":"info","id"} (vedi `remote_info.py`).
@@ -30,6 +34,7 @@ Sullo stesso canale passa anche il terminale SSH del pannello (messaggi ssh_*, v
 import http.client
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Optional
 
@@ -52,6 +57,8 @@ WS_OPEN_TIMEOUT = 10
 # Limite di una risposta inoltrata (il broker accetta messaggi fino a MAX_MESSAGE_MB, default 64 MB)
 MAX_BODY = 32 * 1024 * 1024
 MAX_WORKERS = 8
+# Un peso che non cambia viene comunque ripetuto ogni tot secondi
+WEIGHT_REPEAT_SECONDS = 5
 HOP_BY_HOP = {
 	"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
 	"trailers", "transfer-encoding", "upgrade", "content-length", "proxy-connection",
@@ -77,6 +84,47 @@ def _local_port() -> int:
 def _valid_path(path) -> bool:
 	# Solo percorsi locali: la richiesta va sempre a 127.0.0.1, mai ad altri host
 	return isinstance(path, str) and path.startswith("/") and not path.startswith("//") and "\r" not in path and "\n" not in path
+
+
+class WeightFilter:
+	"""Decide quali messaggi di un websocket inoltrare al pannello.
+
+	Salta solo un peso identico all'ultimo inoltrato. Ogni variazione parte subito, e così tutti gli
+	altri messaggi (pesate, comandi, errori): dopo uno di questi il peso successivo parte sempre,
+	perché l'interfaccia può averne bisogno per aggiornarsi."""
+
+	def __init__(self, clock: Callable[[], float] = time.monotonic):
+		self._clock = clock
+		self._last: Optional[str] = None
+		self._sent_at = 0.0
+
+	def forward(self, message) -> bool:
+		kind = self._kind(message)
+		if kind == "pong":  # risposta al controllo periodico della pagina
+			return True
+		if kind != "weight":
+			self._last = None
+			return True
+		now = self._clock()
+		if message == self._last and now - self._sent_at < WEIGHT_REPEAT_SECONDS:
+			return False
+		self._last = message
+		self._sent_at = now
+		return True
+
+	@staticmethod
+	def _kind(message) -> Optional[str]:
+		if not isinstance(message, str):
+			return None
+		try:
+			data = json.loads(message)
+		except ValueError:
+			return None
+		if not isinstance(data, dict):
+			return None
+		if "gross_weight" in data and "tare" in data:
+			return "weight"
+		return "pong" if data.get("type") == "pong" else None
 
 
 class RemoteTunnel:
@@ -251,8 +299,11 @@ class RemoteTunnel:
 			self._sockets[sid] = ws
 		self._send({"t": "ws_open", "id": sid, "ok": True, "subprotocol": ws.subprotocol})
 		code = 1000
+		weight_filter = WeightFilter()
 		try:
 			for message in ws:
+				if not weight_filter.forward(message):
+					continue
 				if isinstance(message, bytes):
 					self._send({"t": "ws_msg", "id": sid, "bin": True}, message)
 				else:
