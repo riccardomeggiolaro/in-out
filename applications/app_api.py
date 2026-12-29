@@ -26,6 +26,7 @@ import os
 from fastapi.templating import Jinja2Templates
 from applications.middleware.auth import AuthMiddleware
 from applications.middleware.no_cache import NoCacheMiddleware
+from applications.middleware.compression import CompressionMiddleware
 import applications.utils.utils as utils
 from libs.lb_utils import base_path
 from modules.md_database.functions.delete_pending_non_reservation_accesses import delete_pending_non_reservation_accesses
@@ -148,6 +149,9 @@ def init():
 
 	# Middleware per disabilitare la cache del browser su HTML, CSS e JS
 	app.add_middleware(NoCacheMiddleware)
+
+	# Comprime pagine e risposte JSON. Va aggiunto per ultimo: è il più esterno
+	app.add_middleware(CompressionMiddleware)
 
 	generic_router = GenericRouter()
 	weigher_router = WeigherRouter()
