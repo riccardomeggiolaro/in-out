@@ -66,6 +66,18 @@ let isReconnecting = false; // Flag per evitare popup durante riconnessione
 let autoReconnectInterval; // Intervallo per riconnessione automatica
 let pingInterval; // Intervallo per ping
 let pingTimeout; // Timeout per risposta pong
+// Attraverso il broker (window.__inoutPrefix) un peso fermo arriva ogni 3 secondi, in rete locale di continuo.
+// Senza peso per WEIGHT_STALE_MS quello a schermo viene segnalato come non aggiornato; senza nessun messaggio
+// per PING_IDLE_MS parte un ping e, se non c'è risposta entro PONG_WAIT_MS, ci si ricollega.
+const REMOTE_ACCESS = Boolean(window.__inoutPrefix);
+const WEIGHT_STALE_MS = REMOTE_ACCESS ? 4500 : 2000;
+const PING_IDLE_MS = WEIGHT_STALE_MS;
+const PONG_WAIT_MS = REMOTE_ACCESS ? 5500 : 3000;
+const COMMAND_GRACE_MS = 10000; // durante una pesata o una tara il terminale può non mandare il peso
+let lastMessageAt = 0;
+let lastWeightAt = 0;
+let commandStartedAt = 0;
+let weightStale = false;
 
 let url = new URL(window.location.href);
 let currentWeigherPath = null;
@@ -759,17 +771,16 @@ function connectWebSocket(path, exe) {
     _data = new WebSocket(websocketUrl);
 
     _data.addEventListener('message', (e) => {
+        // Qualsiasi messaggio conferma che la connessione è viva
+        lastMessageAt = Date.now();
+        if (pingTimeout) {
+            clearTimeout(pingTimeout);
+            pingTimeout = null;
+        }
         // Gestisci pong
         try {
             const data = JSON.parse(e.data);
-            if (data.type === 'pong') {
-                // Pong ricevuto, cancella il timeout
-                if (pingTimeout) {
-                    clearTimeout(pingTimeout);
-                    pingTimeout = null;
-                }
-                return;
-            }
+            if (data.type === 'pong') return;
         } catch (err) {}
         exe(e);
     });
@@ -821,6 +832,7 @@ function connectWebSocket(path, exe) {
 }
 
 function showReconnectionPopup() {
+    setWeightStale(true);
     disableAllElements();
     document.querySelector('#reconnectionPopup .popup-content p').textContent = "Riconnessione in corso...";
     openPopup('reconnectionPopup');
@@ -868,6 +880,28 @@ function attemptReconnect() {
     }, 3000);
 }
 
+// Un intervallo di lettura lungo (tempo tra azioni, per ogni pesa dell'istanza) allunga l'attesa del peso
+function weightStaleLimit() {
+    const instance = instances[new URLSearchParams(currentWeigherPath || '').get('instance_name')];
+    if (!instance) return WEIGHT_STALE_MS;
+    const readEvery = (Number(instance.time_between_actions) || 0) * 1000 * Object.keys(instance.nodes || {}).length;
+    return WEIGHT_STALE_MS + Math.max(0, readEvery - 300);
+}
+
+function checkWeightStale() {
+    const now = Date.now();
+    if (now - commandStartedAt < COMMAND_GRACE_MS) return;
+    if (weightStale || now - lastWeightAt >= weightStaleLimit()) setWeightStale(true);
+}
+
+// Peso in grigio con l'avviso al posto dello stato: torna normale da solo al primo peso ricevuto
+function setWeightStale(stale) {
+    weightStale = stale;
+    document.body.classList.toggle('weight-stale', stale);
+    const status = document.getElementById('status');
+    if (stale && status && status.textContent !== 'Peso non aggiornato') status.textContent = 'Peso non aggiornato';
+}
+
 function startPing() {
     // Ferma eventuali ping precedenti
     if (pingInterval) {
@@ -875,15 +909,21 @@ function startPing() {
     }
     if (pingTimeout) {
         clearTimeout(pingTimeout);
+        pingTimeout = null;
     }
 
-    // Invia ping ogni 3 secondi
+    // Invia un ping solo se non arriva nulla da PING_IDLE_MS e non ce n'è già uno in attesa
+    lastMessageAt = lastWeightAt = Date.now();
+    commandStartedAt = 0;
     pingInterval = setInterval(() => {
+        checkWeightStale();
+        if (pingTimeout || Date.now() - lastMessageAt < PING_IDLE_MS) return;
         if (_data && _data.readyState === WebSocket.OPEN) {
             _data.send(JSON.stringify({type: 'ping'}));
 
-            // Se non ricevo pong entro 5 secondi, considera la connessione persa
+            // Se non ricevo pong entro PONG_WAIT_MS, considera la connessione persa
             pingTimeout = setTimeout(() => {
+                pingTimeout = null;
                 console.log('Ping timeout: nessun pong ricevuto');
                 if (_data) {
                     _data.close();
@@ -891,9 +931,9 @@ function startPing() {
                 if (!isRefreshing && !autoReconnectInterval) {
                     showReconnectionPopup();
                 }
-            }, 5000);
+            }, PONG_WAIT_MS);
         }
-    }, 3000);
+    }, 250);
 }
 
 function closeWebSocket(preserveReconnectInterval = false) {
@@ -957,6 +997,7 @@ function updateUIRealtime(e) {
 
 function processRealtimeObject(obj) {
     if (obj.command_in_executing) {
+        commandStartedAt = Date.now();
         if (obj.command_in_executing == "TARE") showSnackbar("snackbar", "Tara", 'rgb(208, 255, 208)', 'black');
         if (obj.command_in_executing == "PRESETTARE") showSnackbar("snackbar", "Preset tara", 'rgb(208, 255, 208)', 'black');
         if (obj.command_in_executing == "ZERO") showSnackbar("snackbar", "Zero", 'rgb(208, 255, 208)', 'black');
@@ -968,6 +1009,8 @@ function processRealtimeObject(obj) {
             });
         }                    
     } else if (obj.weight_executed) {
+        commandStartedAt = 0;
+        lastWeightAt = Date.now();
         if (obj.weight_executed.gross_weight != "") {
             // Non chiudere il popup se è il confirmPopup del semi-automatico (need_to_confirm)
             // perché la pesata ricevuta potrebbe essere di un'altra operazione (es. No PID)
@@ -1027,6 +1070,9 @@ function processRealtimeObject(obj) {
         });
     } else if (obj.tare) {
         data_weight_realtime = obj;
+        lastWeightAt = Date.now();
+        if (lastWeightAt - commandStartedAt > 1000) commandStartedAt = 0; // comando finito, il peso è tornato
+        setWeightStale(false);
         const hasRealWeight = data_weight_realtime.gross_weight !== undefined && data_weight_realtime.gross_weight !== '--';
         net = [undefined, '0'].includes(data_weight_realtime.tare);
         document.getElementById('tare').innerText = data_weight_realtime.tare !== undefined ? data_weight_realtime.tare : 'N/A';

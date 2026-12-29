@@ -57,8 +57,9 @@ WS_OPEN_TIMEOUT = 10
 # Limite di una risposta inoltrata (il broker accetta messaggi fino a MAX_MESSAGE_MB, default 64 MB)
 MAX_BODY = 32 * 1024 * 1024
 MAX_WORKERS = 8
-# Un peso che non cambia viene comunque ripetuto ogni tot secondi
-WEIGHT_REPEAT_SECONDS = 5
+# Un peso che non cambia viene comunque ripetuto ogni tot secondi: le pagine segnalano "Peso non aggiornato"
+# se da remoto non arriva per 4,5 secondi (WEIGHT_STALE_MS in dashboard.js e totem-common.js)
+WEIGHT_REPEAT_SECONDS = 3
 HOP_BY_HOP = {
 	"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
 	"trailers", "transfer-encoding", "upgrade", "content-length", "proxy-connection",

@@ -52,6 +52,18 @@ let reconnectionAttemptTimeout;
 let autoReconnectInterval;
 let pingInterval;
 let pingTimeout;
+// Attraverso il broker (window.__inoutPrefix) un peso fermo arriva ogni 3 secondi, in rete locale di continuo.
+// Senza peso per WEIGHT_STALE_MS quello a schermo viene segnalato come non aggiornato; senza nessun messaggio
+// per PING_IDLE_MS parte un ping e, se non c'è risposta entro PONG_WAIT_MS, ci si ricollega.
+const REMOTE_ACCESS = Boolean(window.__inoutPrefix);
+const WEIGHT_STALE_MS = REMOTE_ACCESS ? 4500 : 2000;
+const PING_IDLE_MS = WEIGHT_STALE_MS;
+const PONG_WAIT_MS = REMOTE_ACCESS ? 5500 : 3000;
+const COMMAND_GRACE_MS = 10000; // durante una pesata o una tara il terminale può non mandare il peso
+let lastMessageAt = 0;
+let lastWeightAt = 0;
+let commandStartedAt = 0;
+let weightStale = false;
 let currentPopup;
 // let snackbarTimeout;
 
@@ -762,12 +774,11 @@ function connectWebSocket(path, exe) {
     _data = new WebSocket(websocketUrl);
 
     _data.addEventListener('message', (e) => {
+        lastMessageAt = Date.now();
+        if (pingTimeout) { clearTimeout(pingTimeout); pingTimeout = null; }
         try {
             const d = JSON.parse(e.data);
-            if (d.type === 'pong') {
-                if (pingTimeout) { clearTimeout(pingTimeout); pingTimeout = null; }
-                return;
-            }
+            if (d.type === 'pong') return;
         } catch (err) {}
         exe(e);
     });
@@ -797,6 +808,7 @@ function connectWebSocket(path, exe) {
 }
 
 function showReconnectionPopup() {
+    setWeightStale(true);
     openPopup('reconnectionPopup');
     startAutoReconnect();
 }
@@ -824,18 +836,45 @@ function attemptReconnect() {
     }, 3000);
 }
 
+// Un intervallo di lettura lungo (tempo tra azioni, per ogni pesa dell'istanza) allunga l'attesa del peso
+function weightStaleLimit() {
+    const instance = instances[new URLSearchParams(currentWeigherPath || '').get('instance_name')];
+    if (!instance) return WEIGHT_STALE_MS;
+    const readEvery = (Number(instance.time_between_actions) || 0) * 1000 * Object.keys(instance.nodes || {}).length;
+    return WEIGHT_STALE_MS + Math.max(0, readEvery - 300);
+}
+
+function checkWeightStale() {
+    const now = Date.now();
+    if (now - commandStartedAt < COMMAND_GRACE_MS) return;
+    if (weightStale || now - lastWeightAt >= weightStaleLimit()) setWeightStale(true);
+}
+
+// Peso in grigio con l'avviso al posto dello stato: torna normale da solo al primo peso ricevuto
+function setWeightStale(stale) {
+    weightStale = stale;
+    document.body.classList.toggle('weight-stale', stale);
+    const status = document.getElementById('status');
+    if (stale && status && status.textContent !== t('weight_stale')) status.textContent = t('weight_stale');
+}
+
 function startPing() {
     if (pingInterval) clearInterval(pingInterval);
-    if (pingTimeout) clearTimeout(pingTimeout);
+    if (pingTimeout) { clearTimeout(pingTimeout); pingTimeout = null; }
+    lastMessageAt = lastWeightAt = Date.now();
+    commandStartedAt = 0;
     pingInterval = setInterval(() => {
+        checkWeightStale();
+        if (pingTimeout || Date.now() - lastMessageAt < PING_IDLE_MS) return;
         if (_data && _data.readyState === WebSocket.OPEN) {
             _data.send(JSON.stringify({ type: 'ping' }));
             pingTimeout = setTimeout(() => {
+                pingTimeout = null;
                 if (_data) _data.close();
                 if (!isRefreshing && !autoReconnectInterval) showReconnectionPopup();
-            }, 5000);
+            }, PONG_WAIT_MS);
         }
-    }, 3000);
+    }, 250);
 }
 
 function closeWebSocket(preserveReconnectInterval = false) {
@@ -914,9 +953,12 @@ function updateUIRealtime(e) {
 
 function processRealtimeObject(obj) {
     if (obj.command_in_executing) {
+        commandStartedAt = Date.now();
         return;
     } else if (obj.weight_executed) {
         _weighingCompleting = false;
+        commandStartedAt = 0;
+        lastWeightAt = Date.now();
         if (obj.weight_executed.pid === "NO") {
             if (weigherMode !== "AUTOMATIC") {
                 showWeighingSuccess(true, t('weighing_unstable'));
@@ -931,6 +973,9 @@ function processRealtimeObject(obj) {
         document.querySelectorAll('.btn-weighing').forEach(b => b.disabled = false);
     } else if (obj.tare) {
         data_weight_realtime = obj;
+        lastWeightAt = Date.now();
+        if (lastWeightAt - commandStartedAt > 1000) commandStartedAt = 0; // comando finito, il peso è tornato
+        setWeightStale(false);
         if (!_weighingCompleting) {
         const el = (id) => document.getElementById(id);
         if (el('tare')) el('tare').innerText = obj.tare !== undefined ? obj.tare : 'N/A';

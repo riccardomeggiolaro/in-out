@@ -867,3 +867,8 @@ body {
     opacity: 1;
     pointer-events: auto;
 }
+
+/* Il peso a schermo non è più quello attuale (vedi setWeightStale) */
+.weight-stale #netWeight, .weight-stale #tare, .weight-stale #uniteMisure, .weight-stale #potential_net_weight {
+    opacity: 0.35;
+}
