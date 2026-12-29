@@ -24,14 +24,6 @@ Il peso in tempo reale arriva dalla pesa più volte al secondo anche quando non 
 consumare la linea dell'impianto (es. SIM a consumo) un peso uguale al precedente non viene
 inoltrato, vedi `WeightFilter`. Chi si collega direttamente all'in-out riceve tutto come sempre.
 
-Se il pannello lo capisce (`"compact":"<id breve>"` in ws_open) il peso viaggia in forma breve, vedi
-`WeightEncoder`, e il pannello ricostruisce lo stesso JSON. `n` numera i pesi: se al pannello ne manca
-uno, non ripete quello vecchio ma chiede l'invio per intero.
-
-    {"t":"w_again","id"}                                    {"t":"w","id":"<id breve>","n"} + valori di WEIGHT_FIELDS
-                                                            {"t":"=","id":"<id breve>","n"}   peso n ancora uguale
-                                                            {"t":"ws_msg","id","bin","n"} + peso con altri campi
-
 L'accesso remoto si può disattivare con `app_api.message_broker.remote_access = false`.
 
 Il pannello può chiedere lo stato della macchina con {"t":"info","id"} (vedi `remote_info.py`).
@@ -68,12 +60,6 @@ MAX_WORKERS = 8
 # Un peso che non cambia viene comunque ripetuto ogni tot secondi: le pagine segnalano "Peso non aggiornato"
 # se da remoto non arriva per 4,5 secondi (WEIGHT_STALE_MS in dashboard.js e totem-common.js)
 WEIGHT_REPEAT_SECONDS = 3
-# Ordine dei valori nel peso in forma breve: lo stesso di WEIGHT_FIELDS in app/tunnel.py del broker
-WEIGHT_FIELDS = (
-	"status", "type", "net_weight", "gross_weight", "tare", "unite_measure",
-	"potential_net_weight", "over_max_theshold", "photocells",
-)
-WEIGHT_FLAGS = ("over_max_theshold", "photocells")  # viaggiano come 0/1
 HOP_BY_HOP = {
 	"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
 	"trailers", "transfer-encoding", "upgrade", "content-length", "proxy-connection",
@@ -113,11 +99,8 @@ class WeightFilter:
 		self._last: Optional[str] = None
 		self._sent_at = 0.0
 
-	def reset(self) -> None:
-		self._last = None
-
 	def forward(self, message) -> bool:
-		kind = self.kind(message)
+		kind = self._kind(message)
 		if kind == "pong":  # risposta al controllo periodico della pagina
 			return True
 		if kind != "weight":
@@ -131,7 +114,7 @@ class WeightFilter:
 		return True
 
 	@staticmethod
-	def kind(message) -> Optional[str]:
+	def _kind(message) -> Optional[str]:
 		if not isinstance(message, str):
 			return None
 		try:
@@ -145,43 +128,6 @@ class WeightFilter:
 		return "pong" if data.get("type") == "pong" else None
 
 
-class WeightEncoder:
-	"""Peso in forma breve per il pannello: solo i valori, o solo «uguale» se è l'ultimo già inviato."""
-
-	def __init__(self, sid: str, short_id: str):
-		self.sid = sid
-		self.short_id = short_id
-		self._last: Optional[str] = None
-		self._n = 0
-
-	def reset(self) -> None:
-		self._last = None
-
-	def encode(self, message: str):
-		"""(intestazione, corpo) del messaggio da inviare."""
-		if message == self._last:
-			return {"t": "=", "id": self.short_id, "n": self._n}, b""
-		self._last = message
-		self._n = (self._n + 1) % 100
-		values = self._values(message)
-		if values is None:
-			return {"t": "ws_msg", "id": self.sid, "bin": False, "n": self._n}, message.encode("utf-8")
-		return {"t": "w", "id": self.short_id, "n": self._n}, values
-
-	@staticmethod
-	def _values(message: str) -> Optional[bytes]:
-		data = json.loads(message)
-		if tuple(data) != WEIGHT_FIELDS:
-			return None
-		# Il pannello deve poter ricostruire esattamente lo stesso testo, altrimenti si manda per intero
-		if json.dumps(data, separators=(",", ":"), ensure_ascii=False) != message:
-			return None
-		if any(data[k] is not None and not isinstance(data[k], bool) for k in WEIGHT_FLAGS):
-			return None
-		values = [int(v) if k in WEIGHT_FLAGS and v is not None else v for k, v in data.items()]
-		return json.dumps(values, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
 class RemoteTunnel:
 	def __init__(self, client_id: str, get_client: Callable):
 		self.client_id = client_id
@@ -190,7 +136,6 @@ class RemoteTunnel:
 		self.topic_res = f"{client_id}/{TUNNEL_RES_SUFFIX}"
 		self._executor = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="remote-http")
 		self._sockets: Dict[str, object] = {}
-		self._resend: set = set()  # websocket per cui il pannello ha chiesto di nuovo il peso
 		self._lock = threading.Lock()
 		self.ssh = RemoteSSH(client_id, self._send)
 
@@ -246,10 +191,6 @@ class RemoteTunnel:
 					ws.send(body if header.get("bin") else body.decode("utf-8", errors="replace"))
 				except Exception:
 					self._close_socket(sid)
-		elif kind == "w_again":
-			with self._lock:
-				if sid in self._sockets:
-					self._resend.add(sid)
 		elif kind == "ws_close":
 			self._close_socket(sid)
 
@@ -360,21 +301,12 @@ class RemoteTunnel:
 		self._send({"t": "ws_open", "id": sid, "ok": True, "subprotocol": ws.subprotocol})
 		code = 1000
 		weight_filter = WeightFilter()
-		short_id = header.get("compact")
-		encoder = WeightEncoder(sid, short_id) if isinstance(short_id, str) and short_id else None
 		try:
 			for message in ws:
-				if sid in self._resend:
-					self._resend.discard(sid)
-					weight_filter.reset()
-					if encoder is not None:
-						encoder.reset()
 				if not weight_filter.forward(message):
 					continue
 				if isinstance(message, bytes):
 					self._send({"t": "ws_msg", "id": sid, "bin": True}, message)
-				elif encoder is not None and WeightFilter.kind(message) == "weight":
-					self._send(*encoder.encode(message))
 				else:
 					self._send({"t": "ws_msg", "id": sid, "bin": False}, message.encode("utf-8"))
 		except Exception:
@@ -387,7 +319,6 @@ class RemoteTunnel:
 				pass
 			with self._lock:
 				still_open = self._sockets.pop(sid, None) is not None
-				self._resend.discard(sid)
 			try:
 				ws.close()
 			except Exception:
