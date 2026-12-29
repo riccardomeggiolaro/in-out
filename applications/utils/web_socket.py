@@ -2,6 +2,7 @@ import asyncio
 import json
 import libs.lb_log as lb_log
 from fastapi import WebSocket, WebSocketDisconnect
+from modules.md_message_broker.tunnel_codec import BODY_KEYS
 
 # Event loop del server (uvicorn) a cui appartengono i websocket.
 # Viene memorizzato alla prima connect(), che gira sempre dentro il loop del server.
@@ -10,6 +11,14 @@ _server_loop: asyncio.AbstractEventLoop = None
 # Tempo massimo per l'invio di un messaggio a un singolo client:
 # un client lento o "mezzo morto" non deve mai bloccare chi trasmette.
 SEND_TIMEOUT = 3
+
+
+def short_keys(message: dict) -> dict:
+    """Peso in tempo reale e diagnostica con le chiavi corte, inviati di continuo ai browser.
+
+    Le pagine leggono direttamente queste chiavi (es. data.g per il lordo): cambiando
+    la tabella vanno aggiornate anche loro e documentations/API.md."""
+    return {BODY_KEYS.get(k, k): v for k, v in message.items()}
 
 
 def _current_loop():

@@ -205,10 +205,10 @@
             const obj = JSON.parse(e.data);
             const firstKey = Object.keys(obj)[0];
             const isDigit = /^\d+$/.test(Object.keys(obj)[0]);
-            if (obj.firmware) {
-                firmware.textContent = obj.firmware;
-                modelName.textContent = obj.model_name;
-                serialNumber.textContent = obj.serial_number;
+            if (obj.w) {
+                firmware.textContent = obj.w;
+                modelName.textContent = obj.m;
+                serialNumber.textContent = obj.r;
                 rz.textContent = obj.rz;
                 vl.textContent = obj.vl;
             } else if (isDigit) {

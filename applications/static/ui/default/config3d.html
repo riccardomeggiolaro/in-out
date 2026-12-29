@@ -1286,17 +1286,17 @@ function connectWeigherWS(truck) {
         return;
       }
 
-      if (!('gross_weight' in data)) return;
+      if (!('g' in data)) return;
 
       // Diagnostica in corso: il terminale non manda il peso (lordo vuoto).
       // Il camion resta dov'è, si aggiorna solo l'etichetta.
-      if (DIAGNOSTIC_STATUSES.includes(data.status)) {
+      if (DIAGNOSTIC_STATUSES.includes(data.s)) {
         const last = truck.gross > 0 ? `${truck.gross.toLocaleString('it')} kg` : '--- kg';
         truck.labelDiv.textContent = `⚖ ${last} · diagnostica`;
         return;
       }
 
-      const raw = data.gross_weight;
+      const raw = data.g;
       const kg = (raw && raw !== '--') ? parseFloat(raw) : 0;
       setTruckWeight(truck, isNaN(kg) ? 0 : kg);
       truck.labelDiv.textContent = truck.gross > 0

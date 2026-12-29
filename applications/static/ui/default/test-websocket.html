@@ -331,26 +331,26 @@
 
         function updateWeightDisplay(data) {
             // Update main weight value (use net_weight or gross_weight)
-            const weightValue = data.net_weight || data.gross_weight || '---';
+            const weightValue = data.n || data.g || '---';
             document.getElementById('weightValue').textContent = weightValue;
 
             // Update unit
-            if (data.unite_measure) {
-                document.getElementById('weightUnit').textContent = data.unite_measure;
+            if (data.u) {
+                document.getElementById('weightUnit').textContent = data.u;
             }
 
             // Update individual values
-            document.getElementById('grossWeight').textContent = data.gross_weight || '---';
-            document.getElementById('tareWeight').textContent = data.tare || '---';
-            document.getElementById('netWeight').textContent = data.net_weight || '---';
+            document.getElementById('grossWeight').textContent = data.g || '---';
+            document.getElementById('tareWeight').textContent = data.a || '---';
+            document.getElementById('netWeight').textContent = data.n || '---';
 
             // Update status
             const statusEl = document.getElementById('weightStatus');
-            if (data.status === 'ST') {
+            if (data.s === 'ST') {
                 statusEl.textContent = 'STABILE';
                 statusEl.className = 'weight-status stable';
             } else {
-                statusEl.textContent = 'INSTABILE (' + (data.status || 'N/A') + ')';
+                statusEl.textContent = 'INSTABILE (' + (data.s || 'N/A') + ')';
                 statusEl.className = 'weight-status unstable';
             }
 
