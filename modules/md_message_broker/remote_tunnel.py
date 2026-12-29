@@ -24,6 +24,8 @@ Il peso in tempo reale arriva dalla pesa più volte al secondo anche quando non 
 consumare la linea dell'impianto (es. SIM a consumo) un peso uguale al precedente non viene
 inoltrato, vedi `WeightFilter`. Chi si collega direttamente all'in-out riceve tutto come sempre.
 
+Pagine, script e risposte JSON partono compressi (gzip) se il pannello li accetta così, vedi `_compress`.
+
 L'accesso remoto si può disattivare con `app_api.message_broker.remote_access = false`.
 
 Il pannello può chiedere lo stato della macchina con {"t":"info","id"} (vedi `remote_info.py`).
@@ -31,6 +33,7 @@ Sullo stesso canale passa anche il terminale SSH del pannello (messaggi ssh_*, v
 `remote_ssh.py`), che ha un interruttore separato (`remote_ssh` nella configurazione del broker).
 """
 
+import gzip
 import http.client
 import json
 import threading
@@ -60,6 +63,9 @@ MAX_WORKERS = 8
 # Un peso che non cambia viene comunque ripetuto ogni tot secondi: le pagine segnalano "Peso non aggiornato"
 # se da remoto non arriva per 4,5 secondi (WEIGHT_STALE_MS in dashboard.js e totem-common.js)
 WEIGHT_REPEAT_SECONDS = 3
+# Sotto questa dimensione comprimere non conviene
+GZIP_MIN_BYTES = 500
+GZIP_TYPES = ("text/", "javascript", "json", "/xml", "+xml")  # immagini, PDF e simili sono già compressi
 HOP_BY_HOP = {
 	"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
 	"trailers", "transfer-encoding", "upgrade", "content-length", "proxy-connection",
@@ -126,6 +132,38 @@ class WeightFilter:
 		if "gross_weight" in data and "tare" in data:
 			return "weight"
 		return "pong" if data.get("type") == "pong" else None
+
+
+def _accepts_gzip(headers) -> bool:
+	for item in headers or []:
+		try:
+			key, value = str(item[0]).lower(), str(item[1]).lower()
+		except (IndexError, TypeError):
+			continue
+		if key == "accept-encoding":
+			for part in value.split(","):
+				name, _, q = part.partition(";")
+				if name.strip() == "gzip" and q.replace(" ", "") not in ("q=0", "q=0.0", "q=0.00", "q=0.000"):
+					return True
+	return False
+
+
+def _compress(status: int, headers: list, data: bytes):
+	"""(intestazioni, corpo) con il testo compresso; invariati se non conviene o non si può."""
+	names = {k.lower(): v.lower() for k, v in headers}
+	if status != 200 or len(data) < GZIP_MIN_BYTES or "content-encoding" in names:
+		return headers, data
+	if not any(t in names.get("content-type", "") for t in GZIP_TYPES):
+		return headers, data
+	packed = gzip.compress(data, compresslevel=6)
+	if len(packed) >= len(data):
+		return headers, data
+	result = []
+	for k, v in headers:
+		if k.lower() == "etag" and not v.startswith("W/"):
+			v = "W/" + v  # stesso contenuto, byte diversi
+		result.append([k, v])
+	return result + [["Content-Encoding", "gzip"], ["Vary", "Accept-Encoding"]], packed
 
 
 class RemoteTunnel:
@@ -257,6 +295,8 @@ class RemoteTunnel:
 				self._send({"t": "http", "id": sid, "error": "risposta troppo grande per l'accesso remoto"})
 				return
 			headers = [[k, v] for k, v in resp.getheaders() if k.lower() not in HOP_BY_HOP]
+			if method != "HEAD" and _accepts_gzip(header.get("headers")):
+				headers, data = _compress(resp.status, headers, data)
 			self._send({"t": "http", "id": sid, "status": resp.status, "headers": headers}, data)
 		except Exception as e:
 			self._send({"t": "http", "id": sid, "error": f"API locale non raggiungibile: {e}"})
