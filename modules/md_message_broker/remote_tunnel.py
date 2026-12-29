@@ -115,7 +115,7 @@ class WeightFilter:
 			return None
 		if not isinstance(data, dict):
 			return None
-		if "gross_weight" in data and "tare" in data:
+		if "g" in data and "a" in data:  # chiavi corte di lordo e tara (vedi short_keys in web_socket.py)
 			return "weight"
 		return "pong" if data.get("type") == "pong" else None
 

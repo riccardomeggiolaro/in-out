@@ -680,13 +680,13 @@
 
         // Aggiorna visualizzazione peso
         function updateWeightDisplay(data) {
-            if (data.tare !== undefined) {
-                const hasRealWeight = data.gross_weight !== undefined && data.gross_weight !== '--';
+            if (data.a !== undefined) {
+                const hasRealWeight = data.g !== undefined && data.g !== '--';
                 weightValue.textContent = hasRealWeight
-                    ? (data.net_weight !== undefined ? data.net_weight : 'N/A')
-                    : (data.status || '--');
-                weightUnit.textContent = hasRealWeight && data.unite_measure !== undefined ? data.unite_measure : '--';
-                weightStatus.textContent = hasRealWeight && data.status !== undefined ? data.status : '';
+                    ? (data.n !== undefined ? data.n : 'N/A')
+                    : (data.s || '--');
+                weightUnit.textContent = hasRealWeight && data.u !== undefined ? data.u : '--';
+                weightStatus.textContent = hasRealWeight && data.s !== undefined ? data.s : '';
             }
             
             if (data.message) {

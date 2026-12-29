@@ -41,15 +41,16 @@ pathname = lastSlashIndex !== -1 ? pathname.substring(0, lastSlashIndex) : pathn
 
 let snackbarTimeout;
 
+// Chiavi corte del peso in tempo reale (tabella in documentations/API.md)
 let data_weight_realtime = {
-    status: undefined,
-    type: undefined,
-    net_weight: undefined,
-    gross_weight: undefined,
-    tare: undefined,
-    unite_measure: undefined,
-    potential_net_weight: null,
-    over_max_theshold: null
+    s: undefined, // status
+    t: undefined, // type
+    n: undefined, // net_weight
+    g: undefined, // gross_weight
+    a: undefined, // tare
+    u: undefined, // unite_measure
+    p: null, // potential_net_weight
+    o: null // over_max_theshold
 };
 
 let _data;
@@ -766,14 +767,14 @@ function updateUIRealtime(e) {
             button.disabled = false;
             button.classList.remove("disabled-button"); // Aggi
         });
-    } else if (obj.tare) {
+    } else if (obj.a) {
         data_weight_realtime = obj;
-        net = [undefined, '0'].includes(data_weight_realtime.tare);
-        document.getElementById('tare').innerText = data_weight_realtime.tare !== undefined ? data_weight_realtime.tare : 'N/A';
-        document.getElementById('netWeight').innerText = data_weight_realtime.net_weight !== undefined ? data_weight_realtime.net_weight : "N/A";
-        document.getElementById('uniteMisure').innerText = data_weight_realtime.unite_measure !== undefined ? data_weight_realtime.unite_measure : 'N/A';
-        document.getElementById('status').innerText = data_weight_realtime.status !== undefined ? data_weight_realtime.status : 'N/A';
-        document.getElementById('potential_net_weight').innerHTML = data_weight_realtime.potential_net_weight !== null ? `NET ${data_weight_realtime.potential_net_weight}` : !net ? 'NET' : '';
+        net = [undefined, '0'].includes(data_weight_realtime.a);
+        document.getElementById('tare').innerText = data_weight_realtime.a !== undefined ? data_weight_realtime.a : 'N/A';
+        document.getElementById('netWeight').innerText = data_weight_realtime.n !== undefined ? data_weight_realtime.n : "N/A";
+        document.getElementById('uniteMisure').innerText = data_weight_realtime.u !== undefined ? data_weight_realtime.u : 'N/A';
+        document.getElementById('status').innerText = data_weight_realtime.s !== undefined ? data_weight_realtime.s : 'N/A';
+        document.getElementById('potential_net_weight').innerHTML = data_weight_realtime.p !== null ? `NET ${data_weight_realtime.p}` : !net ? 'NET' : '';
         if (!net) {
             document.getElementById('potential_net_weight').style.top = '3rem';
             document.getElementById('potential_net_weight').style.fontWeight = 'bold';
@@ -781,10 +782,10 @@ function updateUIRealtime(e) {
             document.getElementById('potential_net_weight').style.top = '0';
             document.getElementById('potential_net_weight').style.fontWeight = 'normal';
         }
-        const numeric = isNumeric(data_weight_realtime.gross_weight);
-        const gross_weight = Number(data_weight_realtime.gross_weight);
-        const tare_weight = Number(data_weight_realtime.tare);
-        // if (numeric && minWeightValue <= gross_weight && gross_weight <= maxWeightValue && data_weight_realtime.status === "ST") {
+        const numeric = isNumeric(data_weight_realtime.g);
+        const gross_weight = Number(data_weight_realtime.g);
+        const tare_weight = Number(data_weight_realtime.a);
+        // if (numeric && minWeightValue <= gross_weight && gross_weight <= maxWeightValue && data_weight_realtime.s === "ST") {
         //     if (tare_weight == 0 && selectedIdWeight === null) {
         //         tareButton.disabled = false;
         //         // zeroButton.disabled = true;
@@ -1074,7 +1075,7 @@ async function inWeighing() {
 }
 
 async function handlePesata() {
-    if (data_weight_realtime.over_max_theshold) {
+    if (data_weight_realtime.o) {
         confirmWeighing = inWeighing;
         document.getElementById("over_max_theshold_description").innerHTML = `Soglia massima di <strong>${maxThesholdValue} kg</strong> superata, procedere con la pesatura?`;
         openPopup('confirmPopup');
@@ -1113,7 +1114,7 @@ async function outWeighing () {
 }
 
 async function handlePesata2() {
-    if (data_weight_realtime.over_max_theshold) {
+    if (data_weight_realtime.o) {
         confirmWeighing = outWeighing;
         document.getElementById("over_max_theshold_description").innerHTML = `Soglia massima di <strong>${maxThesholdValue} kg</strong> superata, procedere con la pesatura?`;
         openPopup('confirmPopup');

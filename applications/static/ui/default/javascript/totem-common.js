@@ -22,14 +22,15 @@ let _reservationHasVector = false;
 let _reservationHasDriver = false;
 let weighers_data_type = "MANUALLY";
 let weigherMode = "MANUALLY"; // weigher config mode: MANUALLY, SEMIAUTOMATIC, AUTOMATIC
+// Chiavi corte del peso in tempo reale (tabella in documentations/API.md)
 let data_weight_realtime = {
-    status: undefined,
-    net_weight: undefined,
-    gross_weight: undefined,
-    tare: undefined,
-    unite_measure: undefined,
-    potential_net_weight: null,
-    over_max_theshold: null
+    s: undefined, // status
+    n: undefined, // net_weight
+    g: undefined, // gross_weight
+    a: undefined, // tare
+    u: undefined, // unite_measure
+    p: null, // potential_net_weight
+    o: null // over_max_theshold
 };
 
 let return_pdf_copy_after_weighing = false;
@@ -650,12 +651,12 @@ function updateInputIfNotFocused(inputId, value) {
 function _isSecondWeighing() {
     if (selectedIdWeight && selectedIdWeight.weight1 !== null) return true;
     if (dataInExecution && dataInExecution.vehicle && dataInExecution.vehicle.tare) return true;
-    if (data_weight_realtime.tare && Number(data_weight_realtime.tare) !== 0) return true;
+    if (data_weight_realtime.a && Number(data_weight_realtime.a) !== 0) return true;
     return false;
 }
 
 async function handleWeighing() {
-    if (data_weight_realtime.over_max_theshold) {
+    if (data_weight_realtime.o) {
         confirmWeighing = executeWeighing;
         document.getElementById('confirmDescription').innerHTML =
             t('max_threshold_exceeded').replace('{value}', maxThesholdValue);
@@ -971,17 +972,17 @@ function processRealtimeObject(obj) {
         }
         access_id = null;
         document.querySelectorAll('.btn-weighing').forEach(b => b.disabled = false);
-    } else if (obj.tare) {
+    } else if (obj.a) {
         data_weight_realtime = obj;
         lastWeightAt = Date.now();
         if (lastWeightAt - commandStartedAt > 1000) commandStartedAt = 0; // comando finito, il peso è tornato
         setWeightStale(false);
         if (!_weighingCompleting) {
         const el = (id) => document.getElementById(id);
-        if (el('tare')) el('tare').innerText = obj.tare !== undefined ? obj.tare : 'N/A';
-        if (el('netWeight')) el('netWeight').innerText = obj.net_weight !== undefined ? obj.net_weight : 'N/A';
-        if (el('uniteMisure')) el('uniteMisure').innerText = obj.unite_measure !== undefined ? obj.unite_measure : 'N/A';
-        if (el('status')) el('status').innerText = obj.status !== undefined ? obj.status : 'N/A';
+        if (el('tare')) el('tare').innerText = obj.a !== undefined ? obj.a : 'N/A';
+        if (el('netWeight')) el('netWeight').innerText = obj.n !== undefined ? obj.n : 'N/A';
+        if (el('uniteMisure')) el('uniteMisure').innerText = obj.u !== undefined ? obj.u : 'N/A';
+        if (el('status')) el('status').innerText = obj.s !== undefined ? obj.s : 'N/A';
         }
         // Update weighing button text in real-time
         const btnWeighLabel = document.getElementById('btnWeighLabel');

@@ -23,6 +23,7 @@ from applications.router.weigher.manager_weighers_data import weighers_data
 from applications.router.weigher.types import DataAssignedDTO
 import datetime as dt
 import applications.utils.utils as utils
+from applications.utils.web_socket import short_keys
 from applications.utils.utils_report import get_data_variables, generate_html_report, generate_csv_report, save_file_dir
 from libs.lb_printer import printer
 from applications.router.weigher.types import Data
@@ -556,7 +557,7 @@ class CommandWeigherRouter(DataRouter, AccessRouter):
 			if len(weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.active_connections) > 0:
 				connecting = md_weigher.module_weigher.getInstanceConnecting(instance_name=instance.instance_name)
 				if connecting:
-					await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.broadcast({
+					await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.broadcast(short_keys({
 						"status": "Connessione in corso...",
 						"type":"--",
 						"net_weight": "--",
@@ -564,12 +565,12 @@ class CommandWeigherRouter(DataRouter, AccessRouter):
 						"tare":"--",
 						"unite_measure": "--",
 						"potential_net_weight": None
-					})
+					}))
 				elif status == 200:
 					modope_in_execution = md_weigher.module_weigher.getModope(instance_name=instance.instance_name, weigher_name=instance.weigher_name)
 					if modope_in_execution in ["OK", "DIAGNOSTIC"]:
 						if modope_in_execution == "DIAGNOSTIC":
-							await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.broadcast({
+							await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.broadcast(short_keys({
 								"status":"Diagnostica in corso",
 								"type":"--",
 								"net_weight": "--",
@@ -577,13 +578,13 @@ class CommandWeigherRouter(DataRouter, AccessRouter):
 								"tare":"--",
 								"unite_measure": "--",
 								"potential_net_weight": None
-							})
+							}))
 						md_weigher.module_weigher.setModope(instance_name=instance.instance_name, weigher_name=instance.weigher_name, modope="REALTIME")
 				else:
 					message = "Errore di connessione"
 					if status in [305, 201]:
 						message = "Errore di ricezione"
-					await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.broadcast({
+					await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_realtime.broadcast(short_keys({
 						"status": message,
 						"type":"--",
 						"net_weight": "--",
@@ -591,7 +592,7 @@ class CommandWeigherRouter(DataRouter, AccessRouter):
 						"tare":"--",
 						"unite_measure": "--",
 						"potential_net_weight": None
-					})
+					}))
 			else:
 				data = await self.GetData(instance=instance)
 				if data["id_selected"]["need_to_confirm"] is False:
@@ -631,9 +632,9 @@ class CommandWeigherRouter(DataRouter, AccessRouter):
 					modope_in_execution = md_weigher.module_weigher.getModope(instance_name=instance.instance_name, weigher_name=instance.weigher_name)
 					if modope_in_execution in ["OK", "REALTIME"]:
 						if modope_in_execution == "REALTIME" and not diagnostic_has_priority_than_realtime:
-							await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_diagnostic.broadcast({
+							await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_diagnostic.broadcast(short_keys({
 								"status": "Realtime in esecuzione"
-							})
+							}))
 						md_weigher.module_weigher.setModope(instance_name=instance.instance_name, weigher_name=instance.weigher_name, modope="DIAGNOSTIC")
 				else:
 					message = "Pesa scollegata"
@@ -641,9 +642,9 @@ class CommandWeigherRouter(DataRouter, AccessRouter):
 						message = "Connessione non settata"
 					elif status == 201:
 						message = "Protocollo pesa non valido"
-					await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_diagnostic.broadcast({
+					await weighers_data[instance.instance_name][instance.weigher_name]["sockets"].manager_diagnostic.broadcast(short_keys({
 						"status": message
-					})
+					}))
 			else:
 				await self.StopAllCommand(instance=instance)
 				md_weigher.module_weigher.setModope(instance_name=instance.instance_name, weigher_name=instance.weigher_name, modope=modope_on_close)

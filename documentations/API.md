@@ -606,12 +606,30 @@ Il token JWT va passato come query parameter `token`.
 ```
 WS /api/command-weigher/realtime?token=<jwt>&instance_name=...&weigher_name=...
 ```
-Stream continuo con peso lordo, netto, tara, stato bilancia.
+Stream continuo con peso lordo, netto, tara, stato bilancia. I messaggi di peso usano chiavi di una lettera:
+```json
+{"s":"ZR","t":"GS","n":"0","g":"0","a":"0","u":"kg","p":null,"o":false,"f":false}
+```
+
+| Chiave | Significato |
+|--------|-------------|
+| `s` | Stato (`status`) |
+| `t` | Tipo (`type`) |
+| `n` | Peso netto (`net_weight`) |
+| `g` | Peso lordo (`gross_weight`) |
+| `a` | Tara (`tare`) |
+| `u` | Unità di misura (`unite_measure`) |
+| `p` | Netto previsto rispetto alla prima pesata (`potential_net_weight`) |
+| `o` | Soglia massima superata (`over_max_theshold`) |
+| `f` | Fotocellule (`photocells`) |
+
+Gli altri messaggi (pesate, comandi, dati in esecuzione, errori) mantengono i nomi completi.
 
 ### Diagnostica bilancia
 ```
 WS /api/command-weigher/diagnostic?token=<jwt>&instance_name=...&weigher_name=...
 ```
+Chiavi: `s` stato (`status`), `w` firmware, `m` modello (`model_name`), `r` numero di serie (`serial_number`), `vl`, `rz`.
 
 ---
 

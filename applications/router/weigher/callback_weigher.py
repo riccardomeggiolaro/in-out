@@ -34,6 +34,7 @@ from applications.utils.utils_report import get_data_variables, generate_html_re
 from libs.lb_printer import printer
 import modules.md_message_broker.md_message_broker as md_message_broker
 import applications.utils.utils as utils
+from applications.utils.web_socket import short_keys
 import threading
 import time
 from libs.lb_utils import base_path
@@ -126,7 +127,7 @@ class CallbackWeigher(Functions, WebSocket):
 					pesa_real_time.over_max_theshold = True
 				else:
 					pesa_real_time.over_max_theshold = False
-			asyncio.run(weighers_data[instance_name][weigher_name]["sockets"].manager_realtime.broadcast(pesa_real_time.dict()))
+			asyncio.run(weighers_data[instance_name][weigher_name]["sockets"].manager_realtime.broadcast(short_keys(pesa_real_time.dict())))
 		except Exception as e:
 			lb_log.error(e)
 			pass
@@ -162,7 +163,7 @@ class CallbackWeigher(Functions, WebSocket):
 
 	# Callback che verrà chiamata dal modulo dgt1 quando viene ritornata un stringa di diagnostica
 	def Callback_Diagnostic(self, instance_name: str, weigher_name: str, diagnostic: Diagnostic):
-		asyncio.run(weighers_data[instance_name][weigher_name]["sockets"].manager_diagnostic.broadcast(diagnostic.dict()))
+		asyncio.run(weighers_data[instance_name][weigher_name]["sockets"].manager_diagnostic.broadcast(short_keys(diagnostic.dict())))
 
 	# Callback che verrà chiamata dal modulo dgt1 quando viene ritornata un stringa di pesata
 	def Callback_Weighing(self, instance_name: str, weigher_name: str, last_pesata: Weight):

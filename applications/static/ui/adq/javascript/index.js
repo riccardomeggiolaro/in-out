@@ -32,15 +32,16 @@ pathname = lastSlashIndex !== -1 ? pathname.substring(0, lastSlashIndex) : pathn
 
 let snackbarTimeout;
 
+// Chiavi corte del peso in tempo reale (tabella in documentations/API.md)
 let data_weight_realtime = {
-    status: undefined,
-    type: undefined,
-    net_weight: undefined,
-    gross_weight: undefined,
-    tare: undefined,
-    unite_measure: undefined,
-    potential_net_weight: null,
-    over_max_theshold: null
+    s: undefined, // status
+    t: undefined, // type
+    n: undefined, // net_weight
+    g: undefined, // gross_weight
+    a: undefined, // tare
+    u: undefined, // unite_measure
+    p: null, // potential_net_weight
+    o: null // over_max_theshold
 };
 
 let _data;
@@ -527,10 +528,10 @@ function updateUIRealtime(e) {
             button.disabled = false;
             button.classList.remove("disabled-button"); // Aggi
         });
-    } else if (obj.tare) {
+    } else if (obj.a) {
         data_weight_realtime = obj;
-        net = [undefined, '0'].includes(data_weight_realtime.tare);
-        document.getElementById('netWeight').innerText = data_weight_realtime.net_weight !== undefined ? data_weight_realtime.net_weight : "N/A";
+        net = [undefined, '0'].includes(data_weight_realtime.a);
+        document.getElementById('netWeight').innerText = data_weight_realtime.n !== undefined ? data_weight_realtime.n : "N/A";
     }
 }
 
@@ -694,9 +695,9 @@ async function inWeighing() {
 
 async function handlePesata() {
     const vehicleMaxThreshold = dataInExecution && dataInExecution.vehicle && dataInExecution.vehicle.max_threshold;
-    const grossWeight = Number(data_weight_realtime.gross_weight);
+    const grossWeight = Number(data_weight_realtime.g);
     const overVehicleThreshold = vehicleMaxThreshold && grossWeight > vehicleMaxThreshold;
-    if (data_weight_realtime.over_max_theshold || overVehicleThreshold) {
+    if (data_weight_realtime.o || overVehicleThreshold) {
         confirmWeighing = inWeighing;
         if (overVehicleThreshold) {
             const plate = dataInExecution.vehicle.plate || '';
@@ -741,9 +742,9 @@ async function outWeighing () {
 
 async function handlePesata2() {
     const vehicleMaxThreshold = dataInExecution && dataInExecution.vehicle && dataInExecution.vehicle.max_threshold;
-    const grossWeight = Number(data_weight_realtime.gross_weight);
+    const grossWeight = Number(data_weight_realtime.g);
     const overVehicleThreshold = vehicleMaxThreshold && grossWeight > vehicleMaxThreshold;
-    if (data_weight_realtime.over_max_theshold || overVehicleThreshold) {
+    if (data_weight_realtime.o || overVehicleThreshold) {
         confirmWeighing = outWeighing;
         if (overVehicleThreshold) {
             const plate = dataInExecution.vehicle.plate || '';
