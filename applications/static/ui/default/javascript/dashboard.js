@@ -66,6 +66,10 @@ let isReconnecting = false; // Flag per evitare popup durante riconnessione
 let autoReconnectInterval; // Intervallo per riconnessione automatica
 let pingInterval; // Intervallo per ping
 let pingTimeout; // Timeout per risposta pong
+// La connessione è viva se arriva un messaggio qualsiasi (es. il peso): il ping parte solo dopo un
+// silenzio di PING_IDLE_MS. Attraverso il broker (window.__inoutPrefix) il peso fermo arriva ogni 5 secondi.
+const PING_IDLE_MS = window.__inoutPrefix ? 8000 : 3000;
+let lastMessageAt = 0;
 
 let url = new URL(window.location.href);
 let currentWeigherPath = null;
@@ -759,17 +763,16 @@ function connectWebSocket(path, exe) {
     _data = new WebSocket(websocketUrl);
 
     _data.addEventListener('message', (e) => {
+        // Qualsiasi messaggio conferma che la connessione è viva
+        lastMessageAt = Date.now();
+        if (pingTimeout) {
+            clearTimeout(pingTimeout);
+            pingTimeout = null;
+        }
         // Gestisci pong
         try {
             const data = JSON.parse(e.data);
-            if (data.type === 'pong') {
-                // Pong ricevuto, cancella il timeout
-                if (pingTimeout) {
-                    clearTimeout(pingTimeout);
-                    pingTimeout = null;
-                }
-                return;
-            }
+            if (data.type === 'pong') return;
         } catch (err) {}
         exe(e);
     });
@@ -875,15 +878,19 @@ function startPing() {
     }
     if (pingTimeout) {
         clearTimeout(pingTimeout);
+        pingTimeout = null;
     }
 
-    // Invia ping ogni 3 secondi
+    // Invia un ping solo se non arriva nulla da PING_IDLE_MS e non ce n'è già uno in attesa
+    lastMessageAt = Date.now();
     pingInterval = setInterval(() => {
+        if (pingTimeout || Date.now() - lastMessageAt < PING_IDLE_MS) return;
         if (_data && _data.readyState === WebSocket.OPEN) {
             _data.send(JSON.stringify({type: 'ping'}));
 
             // Se non ricevo pong entro 5 secondi, considera la connessione persa
             pingTimeout = setTimeout(() => {
+                pingTimeout = null;
                 console.log('Ping timeout: nessun pong ricevuto');
                 if (_data) {
                     _data.close();
@@ -893,7 +900,7 @@ function startPing() {
                 }
             }, 5000);
         }
-    }, 3000);
+    }, 1000);
 }
 
 function closeWebSocket(preserveReconnectInterval = false) {

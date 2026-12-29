@@ -52,6 +52,10 @@ let reconnectionAttemptTimeout;
 let autoReconnectInterval;
 let pingInterval;
 let pingTimeout;
+// La connessione è viva se arriva un messaggio qualsiasi (es. il peso): il ping parte solo dopo un
+// silenzio di PING_IDLE_MS. Attraverso il broker (window.__inoutPrefix) il peso fermo arriva ogni 5 secondi.
+const PING_IDLE_MS = window.__inoutPrefix ? 8000 : 3000;
+let lastMessageAt = 0;
 let currentPopup;
 // let snackbarTimeout;
 
@@ -762,12 +766,11 @@ function connectWebSocket(path, exe) {
     _data = new WebSocket(websocketUrl);
 
     _data.addEventListener('message', (e) => {
+        lastMessageAt = Date.now();
+        if (pingTimeout) { clearTimeout(pingTimeout); pingTimeout = null; }
         try {
             const d = JSON.parse(e.data);
-            if (d.type === 'pong') {
-                if (pingTimeout) { clearTimeout(pingTimeout); pingTimeout = null; }
-                return;
-            }
+            if (d.type === 'pong') return;
         } catch (err) {}
         exe(e);
     });
@@ -826,16 +829,19 @@ function attemptReconnect() {
 
 function startPing() {
     if (pingInterval) clearInterval(pingInterval);
-    if (pingTimeout) clearTimeout(pingTimeout);
+    if (pingTimeout) { clearTimeout(pingTimeout); pingTimeout = null; }
+    lastMessageAt = Date.now();
     pingInterval = setInterval(() => {
+        if (pingTimeout || Date.now() - lastMessageAt < PING_IDLE_MS) return;
         if (_data && _data.readyState === WebSocket.OPEN) {
             _data.send(JSON.stringify({ type: 'ping' }));
             pingTimeout = setTimeout(() => {
+                pingTimeout = null;
                 if (_data) _data.close();
                 if (!isRefreshing && !autoReconnectInterval) showReconnectionPopup();
             }, 5000);
         }
-    }, 3000);
+    }, 1000);
 }
 
 function closeWebSocket(preserveReconnectInterval = false) {
